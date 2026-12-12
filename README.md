@@ -31,6 +31,17 @@ remain at 45), keeping rows as wide as tested while at least half the hills
 overlap a later row, excluding the frontmost row. This measures actual silhouette
 overlap, not bounding-box overlap.
 
+Use `python3 tools/render_trees.py --terrain mountain-peaks mountain-peaks.svg`
+for one large peak in the hex nearest the cluster's center, surrounded by normal
+mountains. The peak reuses the angular single-mountain profile, with an
+equilateral-triangle width:height ratio and a height 25% greater than its hex.
+Its base aligns with the hex's bottom edge; its summit and base corners extend
+into neighboring hexes without clipping. Normal mountains remain throughout the
+cluster, and all silhouettes draw in increasing bottom-y order, so mountains
+behind, beside, and in front overlap naturally. The canvas includes room for
+overflow even with a single-hex cluster. See `mountain-peaks-preview.svg` for a
+sample.
+
 `v_hex_cluster()` returns the forest's hex polygons. Use
 `horizontal_segments(hexes, y)` with any contiguous cluster represented as a
 list of hex polygons (each a list of six `(x, y)` vertices, as returned by
