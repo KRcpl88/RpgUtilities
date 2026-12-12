@@ -320,8 +320,14 @@ class HillTests(unittest.TestCase):
                 ]
                 height = points[0][1] - min(y for x, y in points)
                 ratio = actual_width / height
-                self.assertGreaterEqual(ratio, 2.3 - 0.001)
-                self.assertLessEqual(ratio, 2.5 + 0.001)
+                self.assertGreaterEqual(ratio, 3.0 - 0.001)
+                self.assertLessEqual(ratio, 3.2 + 0.001)
+                crest_spans = renderer.horizontal_segments(
+                    [points], min(y for x, y in points) + height * 0.1)
+                self.assertEqual(len(crest_spans), 1)
+                self.assertGreaterEqual(
+                    crest_spans[0][1] - crest_spans[0][0],
+                    actual_width * 0.23)
                 ratios.append(ratio)
                 for start, end in zip(points, points[1:]):
                     self.assertGreater(end[0], start[0])
@@ -363,7 +369,7 @@ class HillTests(unittest.TestCase):
     def test_at_least_half_the_hills_are_overlapped_by_a_later_row(self):
         scenes = (
             (json.loads(renderer.CLUSTER_JSON), (0, 54, 73)),
-            ({'hexes': [[0, 0]], 'radius': 48}, (38,)),
+            ({'hexes': [[0, 0]], 'radius': 48}, (38, 45, 79, 94)),
             ({'hexes': [[q, r] for q in range(7) for r in range(4)],
               'radius': 48}, (35, 87)),
             ({'hexes': [[1, 0], [1, -1], [0, -1],
@@ -382,8 +388,8 @@ class HillTests(unittest.TestCase):
                     self.assertGreaterEqual(self.overlap_fraction(units), 0.5)
 
     def test_next_wider_row_spacing_falls_below_overlap_target(self):
-        hexes = renderer.build_hex_cluster(renderer.CLUSTER_JSON)
-        with patch.object(renderer, 'random', random.Random(54)), \
+        hexes = renderer.build_hex_cluster({'hexes': [[0, 0]], 'radius': 48})
+        with patch.object(renderer, 'random', random.Random(79)), \
                 patch.object(renderer, 'HILL_ROW_SPACING',
                              renderer.HILL_ROW_SPACING + 1):
             units = renderer._mountain_layout(hexes, 'hills')

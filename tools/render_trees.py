@@ -12,7 +12,7 @@ import random
 TREE_MIN_LOBES = 4
 TREE_MAX_LOBES = 7
 HILL_SCALE = 0.7
-HILL_ROW_SPACING = 72
+HILL_ROW_SPACING = 50
 
 
 CLUSTER_JSON = """
@@ -136,18 +136,18 @@ def _round_hill_points(points):
     width = right_x - left_x
     original_peak_x, original_peak_y = points[len(points) // 2]
     peak_x = original_peak_x * width / 500
-    height = width / (2.3 + (original_peak_y - 10) * 0.02)
+    height = width / (3.0 + (original_peak_y - 10) * 0.02)
     peak_y = 100 - height
     anchors = [(left_x, 100), (peak_x, peak_y), (right_x, 100)]
     # Leave slope headroom for the SVG's two-decimal coordinate rounding.
     slope_run = height / 0.98
     controls = [(left_x + slope_run, peak_y),
                 (right_x - slope_run, peak_y)]
-    return _hill_curve_points(anchors, controls, 64)
+    return _hill_curve_points(anchors, controls, 48)
 
 
 def _hill_points(width):
-    """Build a rounded hill 2.3-2.5 times as wide as it is tall."""
+    """Build a rounded hill 3.0-3.2 times as wide as it is tall."""
     return _round_hill_points(_hill_placement_points(width))
 
 
