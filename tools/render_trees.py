@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a hex terrain cluster filled with trees, mountains, or hills."""
+"""Render a hex terrain cluster with trees, mountains, hills, or a large peak."""
 
 import argparse
 from functools import lru_cache
@@ -389,9 +389,31 @@ def hex_terrain(hexes, terrain='trees'):
     return '\n'.join(svg)
 
 
+def _mountain_peak_placement(hexes):
+    """Anchor a large single peak to the bottom of the most central hex."""
+    centers = [(sum(x for x, y in vertices) / len(vertices),
+                sum(y for x, y in vertices) / len(vertices))
+               for vertices in hexes]
+    center_x = sum(x for x, y in centers) / len(centers)
+    center_y = sum(y for x, y in centers) / len(centers)
+    peak_index = min(range(len(hexes)), key=lambda index: (
+        (centers[index][0] - center_x) ** 2
+        + (centers[index][1] - center_y) ** 2))
+    top, bottom, left, right = cluster_bounds([hexes[peak_index]])
+    height = (bottom - top) * 1.25
+    scale = height / 90
+    width = 180 / math.sqrt(3)
+    points = _mountain_points(180)
+    profile_height = 100 - min(y for x, y in points)
+    points = [(x * width / 180, 100 + (y - 100) * 90 / profile_height)
+              for x, y in points]
+    return dict(center_x=centers[peak_index][0], top=bottom - height,
+                width=width, scale=scale, points=points, bottom=bottom)
+
+
 def _mountain_layout(hexes, terrain='mountains'):
     """Place staggered grids using cached rectangular placement envelopes."""
-    if terrain not in ('mountains', 'hills'):
+    if terrain not in ('mountains', 'hills', 'mountain-peaks'):
         raise ValueError(f'Unsupported mountain terrain: {terrain}')
     min_y, max_y, min_x, max_x = cluster_bounds(hexes)
     scale = (max(x for x, y in hexes[0])
@@ -488,11 +510,13 @@ def _mountain_layout(hexes, terrain='mountains'):
     if terrain == 'hills':
         for unit in placements:
             unit['points'] = _round_hill_points(unit['points'])
+    if terrain == 'mountain-peaks':
+        placements.append(_mountain_peak_placement(hexes))
     return sorted(placements, key=lambda placement: placement['bottom'])
 
 
 def hex_mountains(hexes, terrain='mountains'):
-    """Render fitted mountains or rounded hills in increasing bottom-y order."""
+    """Render mountains, hills, or a mixed peak scene in bottom-y order."""
     scale = (max(x for x, y in hexes[0])
              - min(x for x, y in hexes[0])) / 240
     svg = ['<g id="hex-cluster">']
@@ -519,7 +543,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', nargs='?', default='trees.svg')
     parser.add_argument(
-        '--terrain', choices=('trees', 'mountains', 'hills'),
+        '--terrain', choices=('trees', 'mountains', 'hills', 'mountain-peaks'),
         default='mountains',
         help='Terrain used to fill the hexes (default: mountains)')
     args = parser.parse_args()
@@ -528,16 +552,21 @@ def main():
     except ValueError as error:
         parser.error(f'Invalid embedded cluster JSON: {error}')
     min_y, max_y, min_x, max_x = cluster_bounds(hexes)
-    width = max(450, max_x - min_x + 50)
-    height = max(900, max_y - min_y + 420 + 20)
+    peak_margin = 0
+    if args.terrain == 'mountain-peaks':
+        top, bottom, left, right = cluster_bounds([hexes[0]])
+        peak_margin = (bottom - top) / 4 + (right - left) / 240
+    width = max(450, max_x - min_x + 50 + 2 * peak_margin)
+    height = max(900, max_y - min_y + 420 + 20 + peak_margin)
     left_margin = (width - (max_x - min_x)) / 2
-    top_margin = 20
+    top_margin = 20 + peak_margin
     hexes = [[(x - min_x + left_margin, y - min_y + top_margin) for x, y in hexagon]
                for hexagon in hexes]
     render_method = {
         'trees': hex_terrain,
         'mountains': hex_mountains,
         'hills': hex_mountains,
+        'mountain-peaks': hex_mountains,
     }[args.terrain]
 
     svg_terrain = render_method(hexes, args.terrain)

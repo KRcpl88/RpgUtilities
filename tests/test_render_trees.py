@@ -130,6 +130,147 @@ class MountainTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
 
+class MountainPeakTests(unittest.TestCase):
+    @staticmethod
+    def rendered_outlines(group):
+        outlines = []
+        for unit in group:
+            center_x, origin_y, scale, offset_x, offset_y = map(
+                float, re.findall(r'-?\d+(?:\.\d+)?', unit.get('transform')))
+            points = [
+                (center_x + (float(x) + offset_x) * scale,
+                 origin_y + (float(y) + offset_y) * scale)
+                for x, y in re.findall(
+                    r'(-?\d+\.\d+),(-?\d+\.\d+)', unit[0][1].get('d'))
+            ]
+            outlines.append(points)
+        return outlines
+
+    def test_rendered_peak_proportions_overflow_and_bottom_anchor(self):
+        for radius in (12, 48, 180):
+            hexagon = renderer.hex_vertices(-100, 75, radius)
+            top, bottom, left, right = renderer.cluster_bounds([hexagon])
+            for seed in range(10):
+                with self.subTest(radius=radius, seed=seed), patch.object(
+                        renderer, 'random', random.Random(seed)):
+                    group = et.fromstring(renderer.hex_mountains(
+                        [hexagon], 'mountain-peaks'))
+                    outlines = self.rendered_outlines(group)
+                    peak = max(outlines, key=lambda points: (
+                        max(y for x, y in points)
+                        - min(y for x, y in points)))
+                    height = peak[0][1] - min(y for x, y in peak)
+                    width = peak[-1][0] - peak[0][0]
+                    self.assertGreaterEqual(height / (bottom - top), 1.2)
+                    self.assertLessEqual(height / (bottom - top), 1.3)
+                    self.assertAlmostEqual(width / height, 2 / math.sqrt(3),
+                                           delta=0.001)
+                    self.assertAlmostEqual(peak[0][1], bottom, places=6)
+                    self.assertAlmostEqual(peak[-1][1], bottom, places=6)
+                    self.assertAlmostEqual(
+                        (peak[0][0] + peak[-1][0]) / 2, -100, places=6)
+                    self.assertLess(min(y for x, y in peak), top)
+                    self.assertLess(peak[0][0], left)
+                    self.assertGreater(peak[-1][0], right)
+                    summit = min(range(len(peak)),
+                                 key=lambda index: peak[index][1])
+                    self.assertTrue(all(
+                        peak[index][1] > peak[index + 1][1]
+                        for index in range(summit)))
+                    self.assertTrue(all(
+                        peak[index][1] < peak[index + 1][1]
+                        for index in range(summit, len(peak) - 1)))
+
+    @staticmethod
+    def overlaps(first, second):
+        heights = sorted({y for x, y in first + second})
+        return any(renderer.segment_intersection(
+            renderer.horizontal_segments([first], (top + bottom) / 2),
+            renderer.horizontal_segments([second], (top + bottom) / 2))
+            for top, bottom in zip(heights, heights[1:]))
+
+    def test_central_peak_preserves_mountains_and_overlaps_both_depths(self):
+        scenes = (
+            json.loads(renderer.CLUSTER_JSON),
+            {'hexes': [[0, 0], [1, 0], [1, -1], [0, -1],
+                       [-1, 0], [-1, 1], [0, 1]], 'radius': 48},
+        )
+        for scene in scenes:
+            hexes = renderer.build_hex_cluster(scene)
+            centers = [(sum(x for x, y in vertices) / len(vertices),
+                        sum(y for x, y in vertices) / len(vertices))
+                       for vertices in hexes]
+            center_x = sum(x for x, y in centers) / len(centers)
+            center_y = sum(y for x, y in centers) / len(centers)
+            nearest = min(centers, key=lambda center: (
+                (center[0] - center_x) ** 2 + (center[1] - center_y) ** 2))
+            half_height = math.sqrt(3) * scene['radius'] / 2
+            for seed in (0, 7, 23):
+                with patch.object(renderer, 'random', random.Random(seed)):
+                    normal = renderer._mountain_layout(hexes)
+                with patch.object(renderer, 'random', random.Random(seed)):
+                    units = renderer._mountain_layout(hexes, 'mountain-peaks')
+                with self.subTest(scene=scene, seed=seed):
+                    peak = max(units, key=lambda unit: unit['scale'])
+                    self.assertEqual(
+                        [unit for unit in units if unit is not peak], normal)
+                    self.assertAlmostEqual(peak['center_x'], nearest[0])
+                    self.assertAlmostEqual(
+                        peak['bottom'], nearest[1] + half_height)
+                    outlines = [
+                        [(unit['center_x'] + x * unit['scale'],
+                          unit['top'] + (y - 10) * unit['scale'])
+                         for x, y in unit['points']]
+                        for unit in units
+                    ]
+                    peak_index = units.index(peak)
+                    overlapping = [
+                        index for index, points in enumerate(outlines)
+                        if index != peak_index
+                        and self.overlaps(points, outlines[peak_index])
+                    ]
+                    self.assertTrue(any(
+                        index < peak_index for index in overlapping))
+                    self.assertTrue(any(
+                        index > peak_index for index in overlapping))
+                    for side in (-1, 1):
+                        self.assertTrue(any(
+                            side * (units[index]['center_x']
+                                    - peak['center_x']) > 0
+                            for index in overlapping))
+
+    def test_cli_writes_one_peak_and_keeps_overflow_in_viewbox(self):
+        scenes = (renderer.CLUSTER_JSON,
+                  json.dumps({'hexes': [[0, 0]], 'radius': 180}))
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'peaks.svg'
+            for scene in scenes:
+                with self.subTest(scene=scene), patch.object(
+                        renderer, 'CLUSTER_JSON', scene), patch(
+                        'sys.argv', ['render_trees.py', '--terrain',
+                                     'mountain-peaks', str(output)]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    renderer.main()
+                svg = et.parse(output).getroot()
+                self.assertEqual(len(svg), 1)
+                group = svg[0]
+                self.assertEqual(group.get('id'), 'hex-cluster')
+                outlines = self.rendered_outlines(group)
+                hexagon = renderer.build_hex_cluster(scene)[0]
+                top, bottom, left, right = renderer.cluster_bounds([hexagon])
+                self.assertEqual(sum(
+                    max(y for x, y in points) - min(y for x, y in points)
+                    > bottom - top for points in outlines), 1)
+                view_x, view_y, width, height = map(
+                    float, svg.get('viewBox').split())
+                for points in outlines:
+                    for x, y in points:
+                        self.assertGreater(x, view_x)
+                        self.assertLess(x, view_x + width)
+                        self.assertGreater(y, view_y)
+                        self.assertLess(y, view_y + height)
+
+
 class HillTests(unittest.TestCase):
     def test_hills_have_one_rounded_summit_even_with_wide_input(self):
         for width in (150, 180, 250):
@@ -413,7 +554,7 @@ class MountainPlacementTests(unittest.TestCase):
                             unit['scale'] <= 96 / 240 * 0.7 for unit in units))
 
     def test_no_clipping_and_uniform_strokes_in_bottom_y_order(self):
-        for terrain in ('mountains', 'hills'):
+        for terrain in ('mountains', 'hills', 'mountain-peaks'):
             with self.subTest(terrain=terrain):
                 self.assert_ordered_uniform_strokes(terrain)
 
