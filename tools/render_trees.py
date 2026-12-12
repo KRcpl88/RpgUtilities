@@ -12,6 +12,7 @@ import random
 TREE_MIN_LOBES = 4
 TREE_MAX_LOBES = 7
 HILL_SCALE = 0.7
+HILL_ROW_SPACING = 72
 
 
 CLUSTER_JSON = """
@@ -104,17 +105,11 @@ def mountain(center_x, width):
     return _mountain_svg(center_x, _mountain_points(width)), width
 
 
-def _hill_points(width):
-    """Build a smooth single summit in the mountain reference coordinates."""
-    peak_x = random.uniform(-10, 10)
-    peak_y = 100 - random.uniform(80, 90)
-    anchors = [(-width / 2, 100), (peak_x, peak_y), (width / 2, 100)]
-    controls = [(peak_x - width * 0.3, peak_y),
-                (peak_x + width * 0.3, peak_y)]
+def _hill_curve_points(anchors, controls, steps):
     points = [anchors[0]]
     for start, control, end in zip(anchors, controls, anchors[1:]):
-        for step in range(1, 17):
-            fraction = step / 16
+        for step in range(1, steps + 1):
+            fraction = step / steps
             remaining = 1 - fraction
             points.append(tuple(
                 remaining ** 2 * start[axis]
@@ -124,8 +119,40 @@ def _hill_points(width):
     return points
 
 
+def _hill_placement_points(width):
+    """Keep the original hill profile for deterministic packing decisions."""
+    peak_x = random.uniform(-10, 10)
+    peak_y = 100 - random.uniform(80, 90)
+    anchors = [(-width / 2, 100), (peak_x, peak_y), (width / 2, 100)]
+    controls = [(peak_x - width * 0.3, peak_y),
+                (peak_x + width * 0.3, peak_y)]
+    return _hill_curve_points(anchors, controls, 16)
+
+
+def _round_hill_points(points):
+    """Reshape a placement profile without consuming layout randomness."""
+    left_x = points[0][0]
+    right_x = points[-1][0]
+    width = right_x - left_x
+    original_peak_x, original_peak_y = points[len(points) // 2]
+    peak_x = original_peak_x * width / 500
+    height = width / (2.3 + (original_peak_y - 10) * 0.02)
+    peak_y = 100 - height
+    anchors = [(left_x, 100), (peak_x, peak_y), (right_x, 100)]
+    # Leave slope headroom for the SVG's two-decimal coordinate rounding.
+    slope_run = height / 0.98
+    controls = [(left_x + slope_run, peak_y),
+                (right_x - slope_run, peak_y)]
+    return _hill_curve_points(anchors, controls, 64)
+
+
+def _hill_points(width):
+    """Build a rounded hill 2.3-2.5 times as wide as it is tall."""
+    return _round_hill_points(_hill_placement_points(width))
+
+
 def hill(center_x, width):
-    """Return one rounded hill, 30% smaller than a single-peak mountain."""
+    """Return a rounded hill with the existing 70% width and scale."""
     points = [(x * HILL_SCALE, 100 + (y - 100) * HILL_SCALE)
               for x, y in _hill_points(width)]
     return _mountain_svg(center_x, points), width * HILL_SCALE
@@ -371,7 +398,9 @@ def _mountain_layout(hexes, terrain='mountains'):
             - min(x for x, y in hexes[0])) / 240
     if terrain == 'hills':
         scale *= HILL_SCALE
-    make_points = _hill_points if terrain == 'hills' else _mountain_points
+    row_spacing = HILL_ROW_SPACING if terrain == 'hills' else 45
+    make_points = (
+        _hill_placement_points if terrain == 'hills' else _mountain_points)
     heights = sorted({y for polygon in hexes for x, y in polygon})
     patterns = {}
     placements = []
@@ -417,9 +446,9 @@ def _mountain_layout(hexes, terrain='mountains'):
                     return unit
         return None
 
-    for band in range(math.ceil((max_y - min_y) / (45 * scale))):
-        top = min_y + band * 45 * scale
-        sample_y = min(top + 22.5 * scale, (top + max_y) / 2)
+    for band in range(math.ceil((max_y - min_y) / (row_spacing * scale))):
+        top = min_y + band * row_spacing * scale
+        sample_y = min(top + row_spacing * scale / 2, (top + max_y) / 2)
         for start, end in horizontal_segments(hexes, sample_y):
             maximum_width = 190 if (
                 terrain == 'hills' or end - start < 500 * scale) else 300
@@ -439,7 +468,7 @@ def _mountain_layout(hexes, terrain='mountains'):
                 for column, (x, width) in enumerate(patterns[key]):
                     if (column % 2 == (band * subrows + subrow) % 2
                             and start <= x <= end):
-                        add(x, top + subrow * 45 * local_scale,
+                        add(x, top + subrow * row_spacing * local_scale,
                             width, local_scale)
 
     # Bounded passes repair grid transitions without chains of tiny foothills.
@@ -456,6 +485,9 @@ def _mountain_layout(hexes, terrain='mountains'):
                 if add(x, bottom - 45 * local_scale, 180, local_scale,
                        (x, bottom)):
                     break
+    if terrain == 'hills':
+        for unit in placements:
+            unit['points'] = _round_hill_points(unit['points'])
     return sorted(placements, key=lambda placement: placement['bottom'])
 
 

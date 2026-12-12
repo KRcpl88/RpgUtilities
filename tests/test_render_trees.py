@@ -165,22 +165,116 @@ class HillTests(unittest.TestCase):
                         abs((neighbor[1] - points[summit][1])
                             / (neighbor[0] - points[summit][0])), 0.1)
 
-    def test_hill_dimensions_are_seventy_percent_of_single_mountain(self):
-        with patch.object(renderer.random, 'uniform', side_effect=(
-                lambda start, end: (start + end) / 2)):
-            hill_svg, hill_width = renderer.hill(0, 180)
-            mountain_svg, mountain_width = renderer.mountain(0, 180)
-        heights = []
-        for symbol in (hill_svg, mountain_svg):
-            points = [
-                tuple(map(float, match)) for match in re.findall(
-                    r'(-?\d+\.\d+),(-?\d+\.\d+)',
-                    et.fromstring(symbol)[1].get('d'))
-            ]
-            heights.append(max(y for x, y in points)
-                           - min(y for x, y in points))
-        self.assertAlmostEqual(hill_width / mountain_width, 0.7)
-        self.assertAlmostEqual(heights[0] / heights[1], 0.7)
+    def test_rendered_hill_slopes_and_aspect_ratios(self):
+        ratios = []
+        for width in (150, 180, 190, 250):
+            for seed in range(100):
+                with self.subTest(width=width, seed=seed), patch.object(
+                        renderer, 'random', random.Random(seed)):
+                    symbol, actual_width = renderer.hill(0, width)
+                points = [
+                    tuple(map(float, match)) for match in re.findall(
+                        r'(-?\d+\.\d+),(-?\d+\.\d+)',
+                        et.fromstring(symbol)[1].get('d'))
+                ]
+                height = points[0][1] - min(y for x, y in points)
+                ratio = actual_width / height
+                self.assertGreaterEqual(ratio, 2.3 - 0.001)
+                self.assertLessEqual(ratio, 2.5 + 0.001)
+                ratios.append(ratio)
+                for start, end in zip(points, points[1:]):
+                    self.assertGreater(end[0], start[0])
+                    self.assertLessEqual(
+                        abs(end[1] - start[1]), end[0] - start[0] + 1e-10)
+        self.assertGreater(max(ratios) - min(ratios), 0.18)
+
+    def test_reshaping_preserves_placement_and_random_state(self):
+        scenes = (
+            {'hexes': [[0, 0]], 'radius': 48},
+            json.loads(renderer.CLUSTER_JSON),
+            {'hexes': [[1, 0], [1, -1], [0, -1],
+                       [-1, 0], [-1, 1], [0, 1]], 'radius': 48},
+        )
+        for scene in scenes:
+            hexes = renderer.build_hex_cluster(scene)
+            for seed in (0, 7, 23):
+                layouts = []
+                states = []
+                for reshape in (True, False):
+                    generator = random.Random(seed)
+                    with patch.object(renderer, 'random', generator), \
+                            contextlib.ExitStack() as stack:
+                        if not reshape:
+                            stack.enter_context(patch.object(
+                                renderer, '_round_hill_points',
+                                side_effect=lambda points: points))
+                        units = renderer._mountain_layout(hexes, 'hills')
+                    layouts.append([
+                        {key: value for key, value in unit.items()
+                         if key != 'points'}
+                        for unit in units
+                    ])
+                    states.append(generator.getstate())
+                with self.subTest(scene=scene, seed=seed):
+                    self.assertEqual(layouts[0], layouts[1])
+                    self.assertEqual(states[0], states[1])
+
+    def test_at_least_half_the_hills_are_overlapped_by_a_later_row(self):
+        scenes = (
+            (json.loads(renderer.CLUSTER_JSON), (0, 54, 73)),
+            ({'hexes': [[0, 0]], 'radius': 48}, (38,)),
+            ({'hexes': [[q, r] for q in range(7) for r in range(4)],
+              'radius': 48}, (35, 87)),
+            ({'hexes': [[1, 0], [1, -1], [0, -1],
+                        [-1, 0], [-1, 1], [0, 1]], 'radius': 48}, (99,)),
+            ({'hexes': [[q, 0] for q in range(8)], 'radius': 48}, (85,)),
+            ({'hexes': [[q, r] for q in range(6) for r in range(5)
+                        if q in (0, 1, 4, 5) or r >= 3],
+              'radius': 48}, (12,)),
+        )
+        for scene, seeds in scenes:
+            hexes = renderer.build_hex_cluster(scene)
+            for seed in seeds:
+                with patch.object(renderer, 'random', random.Random(seed)):
+                    units = renderer._mountain_layout(hexes, 'hills')
+                with self.subTest(scene=scene, seed=seed):
+                    self.assertGreaterEqual(self.overlap_fraction(units), 0.5)
+
+    def test_next_wider_row_spacing_falls_below_overlap_target(self):
+        hexes = renderer.build_hex_cluster(renderer.CLUSTER_JSON)
+        with patch.object(renderer, 'random', random.Random(54)), \
+                patch.object(renderer, 'HILL_ROW_SPACING',
+                             renderer.HILL_ROW_SPACING + 1):
+            units = renderer._mountain_layout(hexes, 'hills')
+        self.assertLess(self.overlap_fraction(units), 0.5)
+
+    def overlap_fraction(self, units):
+        outlines = [
+            [(unit['center_x'] + x * unit['scale'],
+              unit['top'] + (y - 10) * unit['scale'])
+             for x, y in unit['points']]
+            for unit in units
+        ]
+        frontmost = max(points[0][1] for points in outlines)
+        eligible = covered = 0
+        for points in outlines:
+            bottom = points[0][1]
+            if math.isclose(bottom, frontmost):
+                continue
+            eligible += 1
+            for front in outlines:
+                if (front[0][1] <= bottom + 1e-7
+                        or front[-1][0] <= points[0][0]
+                        or front[0][0] >= points[-1][0]):
+                    continue
+                spans = renderer.horizontal_segments([front], bottom)
+                if any(max(left, points[0][0])
+                       < min(right, points[-1][0]) - 1e-7
+                       for left, right in spans):
+                    covered += 1
+                    break
+        self.assertGreater(eligible, 0)
+        return covered / eligible
 
 
 class MountainPlacementTests(unittest.TestCase):
