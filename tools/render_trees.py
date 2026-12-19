@@ -12,7 +12,10 @@ import random
 TREE_MIN_LOBES = 4
 TREE_MAX_LOBES = 7
 HILL_SCALE = 0.7
-HILL_ROW_SPACING = 50
+HILL_ROW_SPACING = 48
+HILL_BOTTOM_SLOPE = math.tan(math.radians(47.8))
+HILL_HORIZONTAL_JITTER = 0.2
+HILL_VERTICAL_JITTER = 0.1
 
 
 CLUSTER_JSON = """
@@ -129,6 +132,20 @@ def _hill_placement_points(width):
     return _hill_curve_points(anchors, controls, 16)
 
 
+def _hill_cubic_points(start, first_control, second_control, end, steps):
+    points = []
+    for step in range(steps + 1):
+        fraction = step / steps
+        remaining = 1 - fraction
+        points.append(tuple(
+            remaining ** 3 * start[axis]
+            + 3 * remaining ** 2 * fraction * first_control[axis]
+            + 3 * remaining * fraction ** 2 * second_control[axis]
+            + fraction ** 3 * end[axis]
+            for axis in (0, 1)))
+    return points
+
+
 def _round_hill_points(points):
     """Reshape a placement profile without consuming layout randomness."""
     left_x = points[0][0]
@@ -136,18 +153,24 @@ def _round_hill_points(points):
     width = right_x - left_x
     original_peak_x, original_peak_y = points[len(points) // 2]
     peak_x = original_peak_x * width / 500
-    height = width / (3.0 + (original_peak_y - 10) * 0.02)
+    height = width / (3.2 + (original_peak_y - 10) * 0.02)
     peak_y = 100 - height
-    anchors = [(left_x, 100), (peak_x, peak_y), (right_x, 100)]
-    # Leave slope headroom for the SVG's two-decimal coordinate rounding.
-    slope_run = height / 0.98
-    controls = [(left_x + slope_run, peak_y),
-                (right_x - slope_run, peak_y)]
-    return _hill_curve_points(anchors, controls, 48)
+    left = (left_x, 100)
+    crest = (peak_x, peak_y)
+    right = (right_x, 100)
+    # The base tangent is limited; the crest tangent is horizontal.
+    slope_run = height * 0.4 / HILL_BOTTOM_SLOPE
+    left_points = _hill_cubic_points(
+        left, (left_x + slope_run, 100 - height * 0.4),
+        (peak_x - width * 0.20, peak_y), crest, 32)
+    right_points = _hill_cubic_points(
+        crest, (peak_x + width * 0.20, peak_y),
+        (right_x - slope_run, 100 - height * 0.4), right, 32)
+    return left_points + right_points[1:]
 
 
 def _hill_points(width):
-    """Build a rounded hill 3.0-3.2 times as wide as it is tall."""
+    """Build a rounded hill 3.2-3.4 times as wide as it is tall."""
     return _round_hill_points(_hill_placement_points(width))
 
 
@@ -449,23 +472,69 @@ def _mountain_layout(hexes, terrain='mountains'):
 
     def add(center_x, top, width, original_scale, corner=None):
         points = make_points(width)
+        horizontal_jitter = vertical_jitter = 0
+        if terrain == 'hills':
+            horizontal_jitter = random.uniform(-HILL_HORIZONTAL_JITTER,
+                                               HILL_HORIZONTAL_JITTER)
+            vertical_jitter = random.uniform(-HILL_VERTICAL_JITTER,
+                                             HILL_VERTICAL_JITTER)
         for factor in (1, 0.75, 0.5):
             local_scale = original_scale * factor
             shifted_top = top + 45 * (original_scale - local_scale)
             half_width = width * local_scale / 2
             if local_scale < scale / 2:
                 break
-            for left, right in available(shifted_top, local_scale):
-                if right - left < 2 * half_width:
-                    continue
-                x = min(max(center_x, left + half_width), right - half_width)
-                unit = dict(center_x=x, top=shifted_top, width=width,
-                            scale=local_scale, points=points,
-                            bottom=shifted_top + 90 * local_scale)
-                if abs(x - center_x) <= width * original_scale / 4 and (
-                        corner is None or covers(unit, *corner)):
-                    placements.append(unit)
-                    return unit
+            tops = [shifted_top]
+            if terrain == 'hills':
+                jittered_top = (shifted_top
+                                + vertical_jitter * row_spacing * local_scale)
+                bounded_top = min(max(jittered_top, min_y),
+                                  max_y - 90 * local_scale)
+                tops = list(dict.fromkeys((bounded_top, shifted_top)))
+            for placement_top in tops:
+                for left, right in available(placement_top, local_scale):
+                    if right - left < 2 * half_width:
+                        continue
+                    target_x = (center_x
+                                + horizontal_jitter * width * local_scale)
+                    x = min(max(target_x, left + half_width),
+                            right - half_width)
+                    bottom = placement_top + 90 * local_scale
+                    candidates = [x]
+                    gap = 0
+                    if terrain == 'hills':
+                        # Leave room for both round stroke caps between bases.
+                        gap = 3 * scale / HILL_SCALE
+                        # Jitter can separate bottoms in the same nominal row.
+                        neighbors = [
+                            other for other in placements
+                            if abs(other['bottom'] - bottom)
+                            <= row_spacing * min(local_scale, other['scale'])
+                            * 0.3]
+                        for other in neighbors:
+                            extent = (other['width'] * other['scale'] / 2
+                                      + half_width + gap)
+                            candidates.extend((other['center_x'] - extent,
+                                               other['center_x'] + extent))
+                    else:
+                        neighbors = []
+                    candidates.sort(key=lambda value: abs(value - target_x))
+                    for x in candidates:
+                        if (not left + half_width <= x <= right - half_width
+                                or abs(x - center_x)
+                                > width * original_scale / 4):
+                            continue
+                        if any(abs(x - other['center_x'])
+                               < (width * local_scale
+                                  + other['width'] * other['scale']) / 2
+                               + gap - 1e-7 for other in neighbors):
+                            continue
+                        unit = dict(center_x=x, top=placement_top,
+                                    width=width, scale=local_scale,
+                                    points=points, bottom=bottom)
+                        if corner is None or covers(unit, *corner):
+                            placements.append(unit)
+                            return unit
         return None
 
     for band in range(math.ceil((max_y - min_y) / (row_spacing * scale))):
@@ -484,7 +553,8 @@ def _mountain_layout(hexes, terrain='mountains'):
                 while left < max_x:
                     width = random.uniform(150, maximum_width)
                     columns.append((left + width * local_scale / 2, width))
-                    left += (width - 100) * local_scale
+                    overlap = 55 if terrain == 'hills' else 100
+                    left += (width - overlap) * local_scale
                 patterns[key] = columns
             for subrow in range(subrows):
                 for column, (x, width) in enumerate(patterns[key]):
@@ -544,7 +614,7 @@ def main():
     parser.add_argument('output', nargs='?', default='trees.svg')
     parser.add_argument(
         '--terrain', choices=('trees', 'mountains', 'hills', 'mountain-peaks'),
-        default='mountains',
+        default='hills',
         help='Terrain used to fill the hexes (default: mountains)')
     args = parser.parse_args()
     try:
@@ -575,7 +645,8 @@ def main():
              f'viewBox="0 0 {width:g} {height:g}">\n'
              + '\n' + svg_terrain
              + '\n</svg>\n')
-    Path(args.output).write_text(svg, encoding='utf-8')
+    with Path(args.output).open('w', encoding='utf-8', newline='\n') as output:
+        output.write(svg)
     print(f'Wrote {args.output}')
 
 

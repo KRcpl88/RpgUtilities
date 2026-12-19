@@ -24,12 +24,14 @@ Use `--terrain mountains` to fill those hexes with mountains instead, for exampl
 `python3 tools/render_trees.py --terrain mountains mountains.svg`.
 `--terrain trees` is the default; the standalone tree and mountain rows are unchanged.
 
-Use `--terrain hills` for low, broad-crested hills with slopes no steeper than
-45 degrees and variable width:height ratios of 3.0:1 to 3.2:1. Hill widths and
-horizontal packing are unchanged. Nominal hill row spacing is 50 reference units
-(mountains remain at 45), keeping rows as wide as tested while at least half the
-hills overlap a later row, excluding the frontmost row. This measures actual
-silhouette overlap, not bounding-box overlap.
+Use `--terrain hills` for low, rounded hills with width:height ratios of 3.2:1
+to 3.4:1. The bottom slopes are no steeper than 48 degrees; the crest is
+horizontal. Hills are spaced farther apart so neighboring silhouettes in a row
+stay clear, while the next row partially covers at least half of the gaps in the
+sampled layouts. Nominal hill row spacing is 48 reference units (mountains remain
+at 45). Each hill independently varies horizontally by up to 10% of its width
+and vertically by up to 5% of the row spacing, within the terrain boundary.
+See `hills-preview.svg` for a sample.
 
 Use `python3 tools/render_trees.py --terrain mountain-peaks mountain-peaks.svg`
 for one large peak in the hex nearest the cluster's center, surrounded by normal
