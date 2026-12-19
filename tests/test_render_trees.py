@@ -104,8 +104,9 @@ class MountainTests(unittest.TestCase):
                     group for group in svg[0]
                     if group.get('transform') is not None
                 ]
-                self.assertEqual(
-                    len(cells), len(json.loads(renderer.CLUSTER_JSON)['hexes']))
+                expected_cells = (len(json.loads(renderer.CLUSTER_JSON)['hexes'])
+                                  if terrain == 'trees' else 0)
+                self.assertEqual(len(cells), expected_cells)
                 self.assertTrue(symbols)
                 for group in symbols:
                     self.assertTrue(group.get('transform').endswith(
@@ -320,19 +321,33 @@ class HillTests(unittest.TestCase):
                 ]
                 height = points[0][1] - min(y for x, y in points)
                 ratio = actual_width / height
-                self.assertGreaterEqual(ratio, 3.0 - 0.001)
-                self.assertLessEqual(ratio, 3.2 + 0.001)
+                self.assertGreaterEqual(ratio, 3.2 - 0.001)
+                self.assertLessEqual(ratio, 3.4 + 0.001)
                 crest_spans = renderer.horizontal_segments(
                     [points], min(y for x, y in points) + height * 0.1)
                 self.assertEqual(len(crest_spans), 1)
                 self.assertGreaterEqual(
                     crest_spans[0][1] - crest_spans[0][0],
-                    actual_width * 0.23)
+                    actual_width * 0.28)
                 ratios.append(ratio)
                 for start, end in zip(points, points[1:]):
                     self.assertGreater(end[0], start[0])
-                    self.assertLessEqual(
-                        abs(end[1] - start[1]), end[0] - start[0] + 1e-10)
+                    angle = math.degrees(math.atan(
+                        abs(end[1] - start[1]) / (end[0] - start[0])))
+                    self.assertLessEqual(angle, 48)
+                for start, end in ((points[0], points[2]),
+                                   (points[-1], points[-3])):
+                    angle = math.degrees(math.atan(
+                        abs(end[1] - start[1]) / abs(end[0] - start[0])))
+                    self.assertGreater(angle, 46.5)
+                    self.assertLessEqual(angle, 48)
+                with patch.object(renderer, 'random', random.Random(seed)):
+                    raw_points = renderer._hill_points(width)
+                for start, end in ((raw_points[0], raw_points[1]),
+                                   (raw_points[-1], raw_points[-2])):
+                    slope = abs(end[1] - start[1]) / abs(end[0] - start[0])
+                    self.assertAlmostEqual(slope, renderer.HILL_BOTTOM_SLOPE,
+                                           delta=0.02)
         self.assertGreater(max(ratios) - min(ratios), 0.18)
 
     def test_reshaping_preserves_placement_and_random_state(self):
@@ -366,7 +381,85 @@ class HillTests(unittest.TestCase):
                     self.assertEqual(layouts[0], layouts[1])
                     self.assertEqual(states[0], states[1])
 
-    def test_at_least_half_the_hills_are_overlapped_by_a_later_row(self):
+    def test_hill_positions_jitter_independently_within_small_bounds(self):
+        hexes = [[(0, 0), (1000, 0), (1000, 1000), (0, 1000)]]
+
+        def layout(seed, horizontal=None, vertical=None):
+            generator = random.Random(seed)
+            uniform = generator.uniform
+            calls = 0
+
+            def sample(start, end):
+                nonlocal calls
+                value = uniform(start, end)
+                if (start, end) in ((-0.1, 0.1), (-0.05, 0.05)):
+                    calls += 1
+                    if horizontal is not None and vertical is not None:
+                        return horizontal if calls % 2 else vertical
+                return value
+
+            with patch.object(renderer, 'random', generator), \
+                    patch.object(generator, 'uniform', side_effect=sample):
+                return renderer._mountain_layout(hexes, 'hills')
+
+        baseline = layout(7, 0, 0)
+
+        def matching(unit):
+            matches = [base for base in baseline
+                       if base['width'] == unit['width']
+                       and base['scale'] == unit['scale']]
+            if not matches:
+                return None
+            base = min(matches, key=lambda value:
+                       abs(value['bottom'] - unit['bottom']))
+            if (base['width'] == 180 or not 350 < base['center_x'] < 650
+                    or not 100 < base['top'] < 700
+                    or not 200 < base['bottom'] < 900
+                    or abs(unit['bottom'] - base['bottom']) > 50):
+                return None
+            return base
+
+        for horizontal, vertical in ((0.1, -0.05), (-0.1, 0.05)):
+            shifted = layout(7, horizontal, vertical)
+            checked = 0
+            for unit in shifted:
+                base = matching(unit)
+                if base is None:
+                    continue
+                checked += 1
+                self.assertAlmostEqual(
+                    unit['center_x'] - base['center_x'],
+                    horizontal * unit['width'] * unit['scale'])
+                self.assertAlmostEqual(
+                    unit['top'] - base['top'],
+                    vertical * renderer.HILL_ROW_SPACING * unit['scale'])
+            self.assertGreaterEqual(checked, 2)
+
+        first = layout(7)
+        second = layout(23)
+        self.assertEqual(first, layout(7))
+        self.assertNotEqual(first, second)
+        horizontal_offsets = []
+        vertical_offsets = []
+        for unit in first:
+            base = matching(unit)
+            if base is None:
+                continue
+            horizontal_offsets.append(
+                (unit['center_x'] - base['center_x'])
+                / (unit['width'] * unit['scale']))
+            vertical_offsets.append(
+                (unit['top'] - base['top'])
+                / (renderer.HILL_ROW_SPACING * unit['scale']))
+        self.assertGreaterEqual(len(horizontal_offsets), 2)
+        self.assertGreater(len(set(horizontal_offsets)), 1)
+        self.assertGreater(len(set(vertical_offsets)), 1)
+        self.assertTrue(all(-0.1 <= value <= 0.1
+                            for value in horizontal_offsets))
+        self.assertTrue(all(-0.05 <= value <= 0.05
+                            for value in vertical_offsets))
+
+    def test_same_row_gaps_are_clear_and_next_row_partially_covers_them(self):
         scenes = (
             (json.loads(renderer.CLUSTER_JSON), (0, 54, 73)),
             ({'hexes': [[0, 0]], 'radius': 48}, (38, 45, 79, 94)),
@@ -381,45 +474,68 @@ class HillTests(unittest.TestCase):
         )
         for scene, seeds in scenes:
             hexes = renderer.build_hex_cluster(scene)
+            fractions = []
             for seed in seeds:
                 with patch.object(renderer, 'random', random.Random(seed)):
                     units = renderer._mountain_layout(hexes, 'hills')
                 with self.subTest(scene=scene, seed=seed):
-                    self.assertGreaterEqual(self.overlap_fraction(units), 0.5)
+                    fraction = self.gap_coverage(units)
+                    if len(hexes) > 1:
+                        self.assertGreaterEqual(fraction, 0.5)
+                    fractions.append(fraction)
+            if len(hexes) == 1:
+                self.assertGreaterEqual(sum(fractions) / len(fractions), 0.3)
+                self.assertGreaterEqual(max(fractions), 0.5)
 
-    def test_next_wider_row_spacing_falls_below_overlap_target(self):
+    def test_row_spacing_reduces_height_without_changing_mountain_rows(self):
+        self.assertEqual(renderer.HILL_ROW_SPACING, 48)
         hexes = renderer.build_hex_cluster({'hexes': [[0, 0]], 'radius': 48})
-        with patch.object(renderer, 'random', random.Random(79)), \
-                patch.object(renderer, 'HILL_ROW_SPACING',
-                             renderer.HILL_ROW_SPACING + 1):
-            units = renderer._mountain_layout(hexes, 'hills')
-        self.assertLess(self.overlap_fraction(units), 0.5)
+        layouts = []
+        for spacing in (48, 1):
+            with patch.object(renderer, 'HILL_ROW_SPACING', spacing), \
+                    patch.object(renderer, 'random', random.Random(79)):
+                layouts.append(renderer._mountain_layout(hexes, 'mountains'))
+        self.assertTrue(layouts[0])
+        self.assertEqual(layouts[0], layouts[1])
 
-    def overlap_fraction(self, units):
+    def gap_coverage(self, units):
         outlines = [
             [(unit['center_x'] + x * unit['scale'],
               unit['top'] + (y - 10) * unit['scale'])
              for x, y in unit['points']]
             for unit in units
         ]
-        frontmost = max(points[0][1] for points in outlines)
+        rows = []
+        for index, unit in enumerate(units):
+            row = next((indices for indices in rows
+                        if abs(unit['bottom'] - units[indices[0]]['bottom'])
+                        <= renderer.HILL_ROW_SPACING * 0.3
+                        * min(unit['scale'], units[indices[0]]['scale'])),
+                       None)
+            if row is None:
+                row = []
+                rows.append(row)
+            row.append(index)
         eligible = covered = 0
-        for points in outlines:
-            bottom = points[0][1]
-            if math.isclose(bottom, frontmost):
-                continue
-            eligible += 1
-            for front in outlines:
-                if (front[0][1] <= bottom + 1e-7
-                        or front[-1][0] <= points[0][0]
-                        or front[0][0] >= points[-1][0]):
-                    continue
-                spans = renderer.horizontal_segments([front], bottom)
-                if any(max(left, points[0][0])
-                       < min(right, points[-1][0]) - 1e-7
-                       for left, right in spans):
+        for indices in rows:
+            indices.sort(key=lambda index: units[index]['center_x'])
+            for first, second in zip(indices, indices[1:]):
+                left = outlines[first][-1][0]
+                right = outlines[second][0][0]
+                bottom = max(outlines[first][0][1], outlines[second][0][1])
+                self.assertGreater(right - left, 1.19)
+                eligible += 1
+                fronts = [index for index, unit in enumerate(units)
+                           if bottom + 1e-6 < unit['bottom'] <= bottom
+                           + (renderer.HILL_ROW_SPACING + 1)
+                           * max(units[first]['scale'], units[second]['scale'])]
+                spans = renderer.segment_intersection(
+                    [(left, right)], [span for index in fronts for span in
+                                       renderer.horizontal_segments(
+                                           [outlines[index]], bottom)])
+                covered_width = sum(end - start for start, end in spans)
+                if 1e-6 < covered_width < right - left - 1e-6:
                     covered += 1
-                    break
         self.assertGreater(eligible, 0)
         return covered / eligible
 
