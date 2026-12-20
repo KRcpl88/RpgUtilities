@@ -5,9 +5,9 @@ Last updated: 2026-12-20 (SVG hills, peaks and shorelines; the plan is complete)
 ## Summary
 
 Post-plan adjustment (2026-12-20): SVG hills use the staggered layout and rounded
-cubic silhouettes from `tools/render_trees.py`, with `#aa966e` motif bodies and
-unchanged tile fill. Mountain-peak regions use the reference renderer's tall
-central peak and surrounding regular mountains. Shoreline offsets are half
+cubic silhouettes from `tools/render_trees.py`, with `#a5a066` motif bodies and
+unchanged tile fill. Each peak tile uses the reference renderer's tall summit.
+Peaks adjoining regular mountains share their layout and grey palette. Shoreline offsets are half
 their previous size, with a maximum of 15% of the full hex width.
 
 Post-plan addition (2026-11-24): **Export SVG** offers **Whole global map (XL)**
@@ -142,7 +142,7 @@ Post-plan additions (2026-10-30): local maps across panel seams, and crop/rescal
     - Each cell also records its `regionIndex` index.
     - `tracePaths(edges, points)` returns `{ points, isClosed }` chains/loops. Shorelines include only shared water/land edges, never exterior cuts or land/land and water/water boundaries. `smoothPath(path, passes = 2)` applies endpoint-preserving Chaikin smoothing (0–3 passes).
   - `Embellish` (DOM-free, §11.58–61): `build(Regions.build(...))` → per-region `null | { key, terrainId, instances: [{ variant, point, scale, hasTrunk? }] }` in hex units (y up), sorted north to south; `motifs(key)` → 4 cached frozen variants of `{ role: body | ink | accent | dot, points, isClosed }` shapes; `panelSeed`; constants `VARIANTS`, `JITTER`, `HEX_AREA`, `TREE_SCALE`, `TRUNK_HEIGHT`, `TRUNK_BOUNDARY_DISTANCE`.
-    - Scatter lattices and field brick rows are anchored in the panel/local frame so patterns continue across same-terrain tiles. Hill and mountain profiles are packed in staggered rows within each connected region, seeded by panel, terrain and tile indices. Peak terrain adds one tall silhouette at the bottom of the tile nearest the region's centre.
+    - Scatter lattices and field brick rows are anchored in the panel/local frame so patterns continue across same-terrain tiles. Hill and mountain profiles are packed in staggered rows; adjoining mountain and peak tiles share one placement area. Each peak tile draws one tall silhouette anchored at its bottom.
     - Forest: four deterministic variants of the reference renderer's 4–7-lobed quadratic crowns, sampled into polylines, above single-line trunks; feet on a jittered 0.265 × 0.3 hex lattice. `hasTrunk` is true only within 55/(120√3) hex of an internal forest/non-forest boundary. Spatial buckets avoid scanning every boundary for every tree; no clearance band or fringe row moves crowns.
   - `SvgExport` (DOM-free, §11.54–57, §11.59): `write(doc, { panelId?, width?, layers? })` → deterministic self-contained SVG; `dimensions(doc, panel?, width?)` → `{ width, height, spanWidth, spanHeight, bounds }`; `fileName(doc, panel?)`; XML `escape`; `LAYER_DEFINITIONS`, `DEFAULT_WIDTH` (1600) and `HEX_UNITS` (48).
     - `estimate(doc, panel?, embellish = true)` → `{ tileCount, embellishedCount, bytes }`: budgets 1,100 bytes per ordinary embellished tile and 6,000 per profiled tile, plus ground and shorelines.

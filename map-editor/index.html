@@ -2288,7 +2288,7 @@
   // Ink strokes motifs, Accent draws water marks, Body fills them (null: terrain colour).
   const EMBELLISH_DEFINITIONS = {
     islands: ['scatter', 0.34, 0.28, 0.8, '#253c46', null, '#d8c690'],
-    hills: ['profile', null, null, null, '#5e592b', null, '#aa966e'],
+    hills: ['profile', null, null, null, '#5e592b', null, '#a5a066'],
     mountains: ['profile', null, null, null, '#000000', null, '#999999'],
     mountainPeak: ['profile', null, null, null, '#000000', null, '#ffffff'],
     desert: ['scatter', 0.3, 0.2, 0.9, '#9c7a3a', null, null],
@@ -5348,20 +5348,12 @@
     return points.map(([x, y]) => [x / Math.sqrt(3), 100 + (y - 100) * 90 / height]);
   }
 
-  function centralPeak(hexes, random) {
-    const centers = hexes.map(util.center);
-    const center = util.center(centers);
-    let closest = 0;
-    for (let index = 1; index < centers.length; index++) {
-      if (util.pointDistance(centers[index], center) < util.pointDistance(centers[closest], center)) {
-        closest = index;
-      }
-    }
-    const heights = hexes[closest].map(([, y]) => y);
+  function peak(vertices, random) {
+    const heights = vertices.map(([, y]) => y);
     const bottom = Math.max(...heights);
     const height = (bottom - Math.min(...heights)) * 1.25;
-    return { centerX: centers[closest][0], top: bottom - height, bottom,
-      width: 180 / Math.sqrt(3), scale: height / 90, points: peakProfile(random) };
+    const base = vertices.filter(([, y]) => bottom - y < 1e-10).map(([x]) => x);
+    return { centerX: (Math.min(...base) + Math.max(...base)) / 2, bottom, scale: height / 90, points: peakProfile(random) };
   }
 
   function horizontalSegments(hexes, height) {
@@ -5386,7 +5378,7 @@
   }
 
   function layout(hexes, random, hexScale = (Math.max(...hexes[0].map(([x]) => x)) - Math.min(...hexes[0].map(([x]) => x))) / 240,
-    { key = 'mountains', peakTiles = hexes } = {}) {
+    { key = 'mountains' } = {}) {
     const hills = key === 'hills';
     const scale = hills ? hexScale * HILL_SCALE : hexScale;
     const rowSpacing = hills ? 48 : 45;
@@ -5533,13 +5525,11 @@
     }
     if (hills) {
       placements.forEach((unit) => { unit.points = roundHill(unit.points); });
-    } else if (key === 'mountainPeak') {
-      placements.push(centralPeak(peakTiles, random));
     }
     return placements.sort((a, b) => a.bottom - b.bottom);
   }
 
-  rpgMap.MountainTerrain = Object.freeze({ HILL_SCALE, profile, hillProfile, peakProfile, layout });
+  rpgMap.MountainTerrain = Object.freeze({ HILL_SCALE, profile, hillProfile, peakProfile, peak, layout });
 })(globalThis);
 </script>
 
@@ -5775,10 +5765,71 @@
     return instances;
   }
 
+  function profileInstance(placement, isCubic = false) {
+    return {
+      variant: 0, point: [placement.centerX, -placement.bottom], scale: 1,
+      shapes: silhouette(placement.points, placement.scale, { isCubic }),
+    };
+  }
+
+  function buildMountains(data, results, seed, mountainId, peakId) {
+    const visited = new Uint8Array(data.cells.length);
+    data.cells.forEach((first, firstIndex) => {
+      if (visited[firstIndex] || (first.terrainId !== mountainId && first.terrainId !== peakId)) {
+        return;
+      }
+      const queue = [firstIndex];
+      visited[firstIndex] = 1;
+      const hexes = [];
+      const tiles = new Set();
+      const peaks = new Map();
+      let mountainRegion;
+      for (let head = 0; head < queue.length; head++) {
+        const cellIndex = queue[head];
+        const cell = data.cells[cellIndex];
+        const polygon = cellPolygon(data, cell).map(([x, y]) => [x, -y]);
+        hexes.push(polygon);
+        tiles.add(cell.tileIndex);
+        if (cell.terrainId === peakId) {
+          if (!peaks.has(cell.tileIndex)) {
+            peaks.set(cell.tileIndex, { regionIndex: cell.regionIndex, vertices: [] });
+          }
+          // Complete matching seam halves share one logical tile index.
+          peaks.get(cell.tileIndex).vertices.push(...polygon);
+        } else {
+          mountainRegion ??= cell.regionIndex;
+        }
+        for (const edge of cell.edges) {
+          const otherIndex = edge.cellIndices.find((index) => index !== cellIndex);
+          if (otherIndex !== undefined && !visited[otherIndex]) {
+            const { terrainId } = data.cells[otherIndex];
+            if (terrainId === mountainId || terrainId === peakId) {
+              visited[otherIndex] = 1;
+              queue.push(otherIndex);
+            }
+          }
+        }
+      }
+      if (mountainRegion !== undefined) {
+        const layoutSeed = [...tiles].reduce((value, tileIndex) =>
+          util.hashIntegers(value, tileIndex), util.hashIntegers(seed, mountainId));
+        const placements = mountainTerrain.layout(hexes, util.createRng(layoutSeed), TREE_SCALE);
+        results[mountainRegion].instances = placements.map((placement) => profileInstance(placement));
+      }
+      for (const [tileIndex, { regionIndex, vertices }] of peaks) {
+        const random = util.createRng(util.hashIntegers(seed, peakId, tileIndex));
+        results[regionIndex].instances.push(profileInstance(mountainTerrain.peak(vertices, random)));
+        results[regionIndex].isEmbedded = mountainRegion !== undefined;
+      }
+    });
+  }
+
   // Embellishments of Regions.Build output, indexed like its regions (null: no pattern).
   // Tree anchors are their feet, so north-to-south order also layers their trunks correctly.
   function build(data) {
     const seed = panelSeed(data.panelId);
+    const mountainId = terrain.byKey('mountains').id;
+    const peakId = terrain.byKey('mountainPeak').id;
     const cells = data.regions.map(() => []);
     data.cells.forEach((cell, cellIndex) => cells[cell.regionIndex].push(cellIndex));
     const results = data.regions.map((region, regionIndex) => {
@@ -5786,31 +5837,21 @@
       if (!type.embellish) {
         return null;
       }
-      let instances;
-      if (type.embellish.layoutKind === 'profile') {
-        const peakTiles = new Map();
-        const hexes = cells[regionIndex].map((cellIndex) => {
-          const cell = data.cells[cellIndex];
-          const points = cellPolygon(data, cell).map(([x, y]) => [x, -y]);
-          if (type.key === 'mountainPeak') {
-            // Matching seam halves share one tile index and one peak anchor.
-            const previous = peakTiles.get(cell.tileIndex);
-            peakTiles.set(cell.tileIndex, previous ? [...previous, ...points] : points);
-          }
-          return points;
-        });
+      let instances = [];
+      if (type.key === 'hills') {
+        const hexes = cells[regionIndex].map((cellIndex) =>
+          cellPolygon(data, data.cells[cellIndex]).map(([x, y]) => [x, -y]));
         const regionSeed = region.tileIndices.reduce((value, tileIndex) => util.hashIntegers(value, tileIndex), util.hashIntegers(seed, type.id));
         const random = util.createRng(regionSeed);
-        instances = mountainTerrain.layout(hexes, random, TREE_SCALE, { key: type.key, peakTiles: [...peakTiles.values()] }).map((placement) => ({
-          variant: 0, point: [placement.centerX, -placement.bottom], scale: 1,
-          shapes: silhouette(placement.points, placement.scale, { isCubic: type.key === 'hills' }),
-        }));
-      } else {
+        instances = mountainTerrain.layout(hexes, random, TREE_SCALE, { key: 'hills' })
+          .map((placement) => profileInstance(placement, true));
+      } else if (type.id !== mountainId && type.id !== peakId) {
         instances = latticeInstances(data, cells[regionIndex], type, seed);
       }
-      instances.sort((a, b) => b.point[1] - a.point[1] || a.point[0] - b.point[0]);
       return { key: type.key, terrainId: type.id, instances };
     });
+    buildMountains(data, results, seed, mountainId, peakId);
+    results.forEach((result) => result?.instances.sort((a, b) => b.point[1] - a.point[1] || a.point[0] - b.point[0]));
     const treeBounds = motifs('forest').map((shapes) => polygonBounds(shapes.flatMap((item) => item.points)));
     const forestBounds = [0, 1, 2, 3].map((axis) => (axis < 2 ? Math.min : Math.max)(...treeBounds.map((bounds) => bounds[axis]))
       + (axis < 2 ? -TREE_SCALE : TREE_SCALE));
@@ -6203,11 +6244,25 @@
       }
     }
     lines.push('</defs>', `<g clip-path="url(#${svgId('map-clip')})">`);
+    const mountainType = terrain.byKey('mountains');
     if (layers.terrain) {
+      const peakId = terrain.byKey('mountainPeak').id;
+      const embeddedPeaks = new Set();
+      if (regionsData.regions.some((region) => region.terrainId === peakId)) {
+        for (const edge of regionsData.edges) {
+          const [first, second] = edge.cellIndices.map((index) => regionsData.cells[index]);
+          if (first.terrainId === peakId && second?.terrainId === mountainType.id) {
+            embeddedPeaks.add(first.regionIndex);
+          } else if (first.terrainId === mountainType.id && second?.terrainId === peakId) {
+            embeddedPeaks.add(second.regionIndex);
+          }
+        }
+      }
       lines.push(`<g id="${svgId('layer-terrain')}">`);
       regionsData.regions.forEach((region, index) => {
         const type = terrain.byId(region.terrainId);
-        const ground = type.key === 'forest' ? terrain.byKey('plain') : type;
+        const ground = type.key === 'forest' ? terrain.byKey('plain')
+          : embeddedPeaks.has(index) ? mountainType : type;
         lines.push(`<use href="#${svgId(`region-${index}`)}" fill="${ground.color}"/>`);
       });
       lines.push('</g>');
@@ -6230,7 +6285,7 @@
         }
         const point = projection.applyTransform(hexToSvg, instance.point).map(motifNumber);
         if (instance.shapes) {
-          const spec = terrain.byId(item.terrainId).embellish;
+          const spec = item.isEmbedded ? mountainType.embellish : terrain.byId(item.terrainId).embellish;
           const body = layers.terrain ? spec.body : UNCOLOURED_BODY;
           lines.push(`<g transform="translate(${point.join(' ')})">${instance.shapes
             .map((shape) => motifPath(shape, spec, body)).join('')}</g>`);

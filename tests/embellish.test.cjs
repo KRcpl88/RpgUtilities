@@ -193,18 +193,34 @@ test('scatter lattices continue across tiles: a neighbour joining the terrain do
   assert.deepEqual(points(), alone);
 });
 
-test('each mountain peak region draws one tall central summit among regular mountains', () => {
-  const doc = localMap(9, 9, 'mountainPeak');
+test('isolated and adjoining peak tiles each draw one large summit without smaller mountains', () => {
+  const doc = localMap();
+  const center = model.localTileIndex(doc, 4, 4);
+  const tiles = [center, model.neighbors(doc, center)[0], model.localTileIndex(doc, 1, 1)];
+  tiles.forEach((tileIndex) => model.setTerrain(doc, tileIndex, id('mountainPeak')));
   const data = regions.build(doc);
-  const [{ instances }] = embellish.build(data);
-  const peaks = largePeaks(instances);
-  assert.equal(peaks.length, 1);
-  const [peak] = peaks;
-  const hex = polygon(data, cellOf(data, model.localTileIndex(doc, 4, 4)));
-  assert.ok(util.pointDistance(peak.point, [util.center(hex)[0], Math.min(...hex.map(([, y]) => y))]) < 1e-9);
-  assert.ok(Math.abs(Math.max(...peak.shapes[0].points.map(([, y]) => y)) - 1.25) < 1e-9);
-  assert.ok(instances.length > doc.tileCount, 'regular mountains fill the region');
-  assert.deepEqual(instances.map(({ point }) => point[1]), instances.map(({ point }) => point[1]).sort((a, b) => b - a));
+  const peaks = embellish.build(data).filter(Boolean).flatMap(({ instances }) => instances);
+  assert.equal(peaks.length, tiles.length);
+  for (const tileIndex of tiles) {
+    const hex = polygon(data, cellOf(data, tileIndex));
+    const anchor = [util.center(hex)[0], Math.min(...hex.map(([, y]) => y))];
+    const peak = peaks.find(({ point }) => util.pointDistance(point, anchor) < 1e-9);
+    assert.ok(peak, 'the peak is anchored at the bottom of its own tile');
+    assert.ok(Math.abs(Math.max(...peak.shapes[0].points.map(([, y]) => y)) - 1.25) < 1e-9);
+  }
+});
+
+test('embedded peaks overlay an uninterrupted mountain layout with matching SVG colours', () => {
+  const doc = localMap(7, 7, 'mountains');
+  const regular = embellish.build(regions.build(doc))[0].instances;
+  const center = model.localTileIndex(doc, 3, 3);
+  [center, model.neighbors(doc, center)[0]].forEach((tileIndex) => model.setTerrain(doc, tileIndex, id('mountainPeak')));
+  const results = embellish.build(regions.build(doc));
+  assert.deepEqual(results.filter(({ key }) => key === 'mountains').flatMap(({ instances }) => instances), regular);
+  assert.equal(largePeaks(results.find(({ key }) => key === 'mountainPeak').instances).length, 2);
+  const svg = svgExport.write(doc);
+  assert.doesNotMatch(svg, /fill="#7d6e5d"/);
+  assert.match(svg, /<g data-terrain="mountainPeak">\s*<g [^>]+><path [^>]+fill="#999999"/);
 });
 
 test('mountain envelopes match Python, respect the half-size floor and overlap corners with room for fillers', () => {
@@ -243,9 +259,9 @@ for cells in (
     renderer.random = RandomStream()
     hills = renderer._mountain_layout(hexes, 'hills')
     renderer.random = RandomStream()
-    peaks = renderer._mountain_layout(hexes, 'mountain-peaks')
+    peak = renderer._mountain_peak_placement(hexes[:1])
     results.append(dict(hexes=hexes, placements=placements,
-                        hills=hills, peaks=peaks))
+                        hills=hills, peak=peak))
 print(json.dumps(results))
 `], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   assert.equal(result.status, 0, result.stderr);
@@ -260,7 +276,7 @@ print(json.dumps(results))
         && localY > startY + (endY - startY) * (localX - startX) / (endX - startX);
     });
   };
-  for (const { hexes, placements, hills, peaks } of JSON.parse(result.stdout)) {
+  for (const { hexes, placements, hills, peak } of JSON.parse(result.stdout)) {
     let state = 7;
     const random = () => {
       state = (Math.imul(1664525, state) + 1013904223) >>> 0;
@@ -290,9 +306,10 @@ print(json.dumps(results))
         }
       }
     });
-    for (const [key, reference] of [['hills', hills], ['mountainPeak', peaks]]) {
+    for (const [key, reference] of [['hills', hills], ['mountainPeak', [peak]]]) {
       state = 7;
-      const units = mountainTerrain.layout(hexes, random, normalScale, { key });
+      const units = key === 'hills' ? mountainTerrain.layout(hexes, random, normalScale, { key })
+        : [mountainTerrain.peak(hexes[0], random)];
       assert.equal(units.length, reference.length, key);
       units.forEach((unit, index) => {
         const expected = reference[index];
@@ -316,9 +333,9 @@ test('SVG hills draw rounded ochre bodies above the original tile color', () => 
   const doc = localMap(3, 3, 'hills');
   const svg = svgExport.write(doc);
   assert.match(svg, /<g id="layer-terrain">\s*<use [^>]+fill="#b5b56e"/);
-  assert.match(svg, /<g data-terrain="hills">\s*<g [^>]+><path d="M[^"]+C[^"]+C[^"]+Z" fill="#aa966e" stroke="none"/);
+  assert.match(svg, /<g data-terrain="hills">\s*<g [^>]+><path d="M[^"]+C[^"]+C[^"]+Z" fill="#a5a066" stroke="none"/);
   const uncolored = svgExport.write(doc, { layers: { terrain: false } });
-  assert.doesNotMatch(uncolored, /#aa966e|#b5b56e/);
+  assert.doesNotMatch(uncolored, /#a5a066|#b5b56e/);
   assert.match(uncolored, /Z" fill="#ffffff" stroke="none"/);
 });
 

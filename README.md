@@ -251,8 +251,9 @@ history; use Save for `.map.txt`.
 
 Terrain embellishments draw a pattern for every terrain except plain and open
 water. Hills use the rounded, staggered silhouettes from `tools/render_trees.py`,
-with `#aa966e` bodies over unchanged hill ground. Each connected mountain-peak
-region has one tall central summit among smaller mountains. Trees also follow
+with `#a5a066` bodies over unchanged hill ground. Each mountain-peak tile draws
+one tall summit. Where peaks adjoin regular mountains, the smaller silhouettes
+continue across the combined area and share its grey palette. Trees also follow
 the reference renderer and overlap
 from north to south; each visible trunk is a single line beneath its crown.
 Trunks are omitted in dense forest interiors and included only near forest
