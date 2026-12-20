@@ -106,7 +106,8 @@ test('SVG shorelines interpolate displaced edge midpoints only, with smooth join
     assert.equal(fileFormat.write(doc), before);
   }
   assert.ok(landward && waterward, 'the shoreline wanders to both sides of the hex boundary');
-  assert.ok(maxOffset > 0.25 * 2 / Math.sqrt(3), 'full edges can use the expanded 30% range, not the former small-edge cap');
+  assert.ok(maxOffset > 0.125 * 2 / Math.sqrt(3) && maxOffset <= 0.15 * 2 / Math.sqrt(3) + 1e-10,
+    'full edges wander within the halved 15% range');
 });
 
 function svgSegments(path) {
@@ -220,6 +221,7 @@ test('SVG shoreline colour adjustments and unclipped embellishments follow the l
 });
 
 test('clipped global and span shorelines retain endpoint anchors and bound midpoint offsets', () => {
+  let largestOffset = 0;
   const span = model.createLocalMap({ width: 40, height: 30, systemName: 'regional', scaleName: 'L',
     anchor: coordinates.makeLocation('Hxz+-', 0.45 * projection.getMilesPerEdge(24), 0.3 * projection.getMilesPerEdge(24)) });
   assert.ok(span.topo.span);
@@ -235,7 +237,10 @@ test('clipped global and span shorelines retain endpoint anchors and bound midpo
         assert.equal(!!curves, coast, 'only a shared water/land edge gets shoreline curves');
         if (curves) {
           const delta = util.subtract(curves[0][3], util.scale(util.add(a, b), 0.5));
-          assert.ok(util.vectorLength(delta) <= svgExport.SHORE_DEVIATION * Math.min(1, util.pointDistance(a, b) * Math.sqrt(3)) + 1e-10);
+          const offset = util.vectorLength(delta);
+          const maxOffset = 0.15 * 2 / Math.sqrt(3);
+          assert.ok(offset <= maxOffset * Math.min(1, util.pointDistance(a, b) * Math.sqrt(3)) + 1e-10);
+          largestOffset = Math.max(largestOffset, offset);
           assert.ok(Math.abs(util.dot(delta, util.unit(util.subtract(b, a)))) < 1e-10);
         }
       }
@@ -246,6 +251,7 @@ test('clipped global and span shorelines retain endpoint anchors and bound midpo
       assert.doesNotMatch(svgExport.write(doc, { panelId }), /(?:NaN|Infinity|undefined)/);
     }
   }
+  assert.ok(largestOffset > 0.1, 'shorelines still wander away from hex-edge midpoints');
 });
 
 test('every export layer can be excluded independently without altering other layers', () => {

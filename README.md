@@ -235,7 +235,7 @@ do not change the canvas.
 **Shorelines** draws every shared boundary between water (including islands,
 lakes and firth) and land with a deterministic, gently wandering curve. There is
 one point per hex edge, displaced from its midpoint along the centre-to-face ray
-by up to 30% of a hex's full width. The smooth curve passes directly between these
+by up to 15% of a hex's full width. The smooth curve passes directly between these
 points without interpolating hex corners; short clipped edges vary less.
 When terrain colours are enabled, both adjacent fills follow that
 same curve; embellishments remain complete above the ground fills. Turning
@@ -250,8 +250,10 @@ does **not** save the editable map, clear its unsaved indicator, or change undo
 history; use Save for `.map.txt`.
 
 Terrain embellishments draw a pattern for every terrain except plain and open
-water: hill curves, mountain peaks, dunes, lobed trees styled after
-`tools/render_trees.py`, marsh grass, field patchworks, and so on. Trees overlap
+water. Hills use the rounded, staggered silhouettes from `tools/render_trees.py`,
+with `#aa966e` bodies over unchanged hill ground. Each connected mountain-peak
+region has one tall central summit among smaller mountains. Trees also follow
+the reference renderer and overlap
 from north to south; each visible trunk is a single line beneath its crown.
 Trunks are omitted in dense forest interiors and included only near forest
 boundaries or clearings. With terrain colours enabled, forest ground uses the
