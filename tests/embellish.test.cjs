@@ -25,6 +25,10 @@ function cellOf(data, tileIndex) {
   return data.cells.find((cell) => cell.tileIndex === tileIndex);
 }
 
+function largePeaks(instances) {
+  return instances.filter((instance) => instance.shapes[0].points.some(([, y]) => y > 1));
+}
+
 function segmentDistance(point, a, b) {
   const direction = util.subtract(b, a);
   const t = Math.min(1, Math.max(0, util.dot(util.subtract(point, a), direction) / util.dot(direction, direction)));
@@ -57,17 +61,14 @@ test('equatorial SVG motifs join only matching half-hex terrain, including the s
       model.setTerrain(doc, first, id('mountainPeak'));
       const pattern = () => {
         const data = regions.build(doc, panelId, { joinEquatorialHalves: true });
-        return embellish.build(data).find((item) => item && item.key === 'mountainPeak').instances;
+        return largePeaks(embellish.build(data).find((item) => item && item.key === 'mountainPeak').instances);
       };
       assert.equal(pattern().length, 1);
-      assert.ok(Math.abs(pattern()[0].scale - Math.sqrt(0.5)) < 1e-9, 'different terrain stays a half motif');
+      const centerX = doc.topo.tiles[first].center[0] / doc.topo.d;
+      assert.ok(Math.abs(pattern()[0].point[0] - centerX) > 0.1, 'unmatched peak anchors inside its half hex');
       model.setTerrain(doc, second, id('mountainPeak'));
       assert.equal(pattern().length, 1);
-      assert.equal(pattern()[0].scale, 1, 'matching halves make a full-size motif');
-      assert.ok(util.pointDistance(pattern()[0].point, util.scale(doc.topo.tiles[first].center, 1 / doc.topo.d)) < 1e-9);
-      const svg = svgExport.write(doc, { panelId });
-      assert.equal((svg.match(/<use href="#emb-mountainPeak-/g) || []).length, 1);
-      assert.doesNotMatch(svg, /<use href="#emb-mountainPeak-[^>]+transform=/);
+      assert.ok(Math.abs(pattern()[0].point[0] - centerX) < 1e-9, 'matching halves center the peak in the whole hex');
       const clipped = regions.build(doc, panelId);
       const cell = clipped.cells.find((item) => item.tileIndex === first);
       assert.ok(Math.abs(util.polygonArea(polygon(clipped, cell)) - lattice.hexArea(1) / 2) < 1e-9,
@@ -103,10 +104,8 @@ test('spanning local SVG exports draw one whole motif for a matching seam pair',
     doc.topo.tiles[tileIndex].panelId !== first.panelId);
   [first.index, second].forEach((tileIndex) => model.setTerrain(doc, tileIndex, id('mountainPeak')));
   const data = regions.build(doc, 'local', { joinEquatorialHalves: true });
-  const instances = embellish.build(data).filter(Boolean).flatMap((item) => item.instances);
+  const instances = largePeaks(embellish.build(data).filter(Boolean).flatMap((item) => item.instances));
   assert.equal(instances.length, 1);
-  assert.equal(instances[0].scale, 1);
-  assert.equal((svgExport.write(doc).match(/<use href="#emb-mountainPeak-/g) || []).length, 1);
 });
 
 test('terrain descriptors match the plan: every patterned terrain has four frozen variants', () => {
@@ -118,8 +117,10 @@ test('terrain descriptors match the plan: every patterned terrain has four froze
     }
     const spec = type.embellish;
     assert.ok(Object.isFrozen(spec), type.key);
-    assert.ok(['scatter', 'tile', 'field'].includes(spec.layoutKind));
-    assert.ok(spec.dx > 0 && spec.dy > 0 && spec.chance > 0 && spec.chance <= 1);
+    assert.ok(['scatter', 'profile', 'field'].includes(spec.layoutKind));
+    if (spec.layoutKind !== 'profile') {
+      assert.ok(spec.dx > 0 && spec.dy > 0 && spec.chance > 0 && spec.chance <= 1);
+    }
     assert.match(spec.ink, /^#[0-9a-f]{6}$/);
     assert.match(spec.accent, /^#[0-9a-f]{6}$/);
     const motifs = embellish.motifs(type.key);
@@ -130,7 +131,7 @@ test('terrain descriptors match the plan: every patterned terrain has four froze
       for (const shape of motif) {
         assert.ok(['body', 'fill', 'ink', 'accent', 'dot'].includes(shape.role));
         assert.ok(shape.points.length >= 2);
-        const limit = type.key === 'forest' ? 0.8 : 0.5;
+        const limit = type.key === 'forest' || type.key === 'mountainPeak' ? 0.8 : 0.5;
         assert.ok(shape.points.flat().every((value) => Number.isFinite(value) && Math.abs(value) < limit), type.key);
       }
     }
@@ -185,31 +186,41 @@ test('scatter lattices continue across tiles: a neighbour joining the terrain do
     return embellish.build(data)[cell.regionIndex].instances
       .filter((instance) => util.pointInConvex(instance.point, hex, 0)).map((instance) => [instance.variant, instance.point]);
   };
-  model.setTerrain(doc, tileIndex, id('hills'));
+  model.setTerrain(doc, tileIndex, id('marsh'));
   const alone = points();
   assert.ok(alone.length >= 4);
-  model.setTerrain(doc, neighbor, id('hills'));
+  model.setTerrain(doc, neighbor, id('marsh'));
   assert.deepEqual(points(), alone);
 });
 
-test('mountain peaks draw one motif per tile, shrinking only for partial tiles', () => {
+test('isolated and adjoining peak tiles each draw one large summit without smaller mountains', () => {
   const doc = localMap();
-  const peaks = [10, 30, 31, 70];
-  peaks.forEach((tileIndex) => model.setTerrain(doc, tileIndex, id('mountainPeak')));
+  const center = model.localTileIndex(doc, 4, 4);
+  const tiles = [center, model.neighbors(doc, center)[0], model.localTileIndex(doc, 1, 1)];
+  tiles.forEach((tileIndex) => model.setTerrain(doc, tileIndex, id('mountainPeak')));
   const data = regions.build(doc);
-  const instances = embellish.build(data).filter((item) => item && item.key === 'mountainPeak').flatMap((item) => item.instances);
-  assert.equal(instances.length, peaks.length);
-  for (const tileIndex of peaks) {
-    const centre = util.center(polygon(data, cellOf(data, tileIndex)));
-    assert.ok(instances.some((instance) => util.pointDistance(instance.point, centre) < 1e-9 && instance.scale === 1));
+  const peaks = embellish.build(data).filter(Boolean).flatMap(({ instances }) => instances);
+  assert.equal(peaks.length, tiles.length);
+  for (const tileIndex of tiles) {
+    const hex = polygon(data, cellOf(data, tileIndex));
+    const anchor = [util.center(hex)[0], Math.min(...hex.map(([, y]) => y))];
+    const peak = peaks.find(({ point }) => util.pointDistance(point, anchor) < 1e-9);
+    assert.ok(peak, 'the peak is anchored at the bottom of its own tile');
+    assert.ok(Math.abs(Math.max(...peak.shapes[0].points.map(([, y]) => y)) - 1.25) < 1e-9);
   }
-  const global = model.createGlobalMap({ panelHexes: 4 });
-  global.terrainIds.fill(id('mountainPeak'));
-  const globalData = regions.build(global, coordinates.panelIdByName('Eta'));
-  const globalShapes = embellish.build(globalData).flatMap((item) => item.instances);
-  assert.equal(globalShapes.length, new Set(globalData.cells.map((cell) => cell.tileIndex)).size);
-  assert.ok(globalShapes.some((instance) => instance.scale === 1));
-  assert.ok(globalShapes.some((instance) => instance.scale < 1 && instance.scale >= 0.3));
+});
+
+test('embedded peaks overlay an uninterrupted mountain layout with matching SVG colours', () => {
+  const doc = localMap(7, 7, 'mountains');
+  const regular = embellish.build(regions.build(doc))[0].instances;
+  const center = model.localTileIndex(doc, 3, 3);
+  [center, model.neighbors(doc, center)[0]].forEach((tileIndex) => model.setTerrain(doc, tileIndex, id('mountainPeak')));
+  const results = embellish.build(regions.build(doc));
+  assert.deepEqual(results.filter(({ key }) => key === 'mountains').flatMap(({ instances }) => instances), regular);
+  assert.equal(largePeaks(results.find(({ key }) => key === 'mountainPeak').instances).length, 2);
+  const svg = svgExport.write(doc);
+  assert.doesNotMatch(svg, /fill="#7d6e5d"/);
+  assert.match(svg, /<g data-terrain="mountainPeak">\s*<g [^>]+><path [^>]+fill="#999999"/);
 });
 
 test('mountain envelopes match Python, respect the half-size floor and overlap corners with room for fillers', () => {
@@ -245,9 +256,14 @@ for cells in (
     hexes = renderer.build_hex_cluster({'hexes': cells, 'radius': 48})
     renderer.random = RandomStream()
     placements = renderer._mountain_layout(hexes)
-    results.append({'hexes': hexes, 'placements': placements})
+    renderer.random = RandomStream()
+    hills = renderer._mountain_layout(hexes, 'hills')
+    renderer.random = RandomStream()
+    peak = renderer._mountain_peak_placement(hexes[:1])
+    results.append(dict(hexes=hexes, placements=placements,
+                        hills=hills, peak=peak))
 print(json.dumps(results))
-`], { encoding: 'utf8' });
+`], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   assert.equal(result.status, 0, result.stderr);
   let eligible = 0;
   let covered = 0;
@@ -260,7 +276,7 @@ print(json.dumps(results))
         && localY > startY + (endY - startY) * (localX - startX) / (endX - startX);
     });
   };
-  for (const { hexes, placements } of JSON.parse(result.stdout)) {
+  for (const { hexes, placements, hills, peak } of JSON.parse(result.stdout)) {
     let state = 7;
     const random = () => {
       state = (Math.imul(1664525, state) + 1013904223) >>> 0;
@@ -290,9 +306,37 @@ print(json.dumps(results))
         }
       }
     });
+    for (const [key, reference] of [['hills', hills], ['mountainPeak', [peak]]]) {
+      state = 7;
+      const units = key === 'hills' ? mountainTerrain.layout(hexes, random, normalScale, { key })
+        : [mountainTerrain.peak(hexes[0], random)];
+      assert.equal(units.length, reference.length, key);
+      units.forEach((unit, index) => {
+        const expected = reference[index];
+        assert.ok(Math.abs(unit.centerX - expected.center_x) < 1e-8, `${key} center`);
+        assert.ok(Math.abs(unit.bottom - expected.bottom) < 1e-8, `${key} baseline`);
+        assert.ok(Math.abs(unit.scale - expected.scale) < 1e-8, `${key} scale`);
+        const points = key === 'hills' ? [unit.points[0], ...[0, 3].flatMap((start) =>
+          Array.from({ length: 32 }, (_, sample) =>
+            view.splitCurve(unit.points.slice(start, start + 4), (sample + 1) / 32)[0][3]))] : unit.points;
+        assert.equal(points.length, expected.points.length);
+        points.forEach((point, pointIndex) =>
+          assert.ok(util.pointDistance(point, expected.points[pointIndex]) < 1e-8, `${key} silhouette`));
+      });
+    }
   }
   assert.ok(eligible > 0);
   assert.ok(covered / eligible > 0.95, `${covered} of ${eligible} eligible mountains overlap a lower corner`);
+});
+
+test('SVG hills draw rounded ochre bodies above the original tile color', () => {
+  const doc = localMap(3, 3, 'hills');
+  const svg = svgExport.write(doc);
+  assert.match(svg, /<g id="layer-terrain">\s*<use [^>]+fill="#b5b56e"/);
+  assert.match(svg, /<g data-terrain="hills">\s*<g [^>]+><path d="M[^"]+C[^"]+C[^"]+Z" fill="#a5a066" stroke="none"/);
+  const uncolored = svgExport.write(doc, { layers: { terrain: false } });
+  assert.doesNotMatch(uncolored, /#a5a066|#b5b56e/);
+  assert.match(uncolored, /Z" fill="#ffffff" stroke="none"/);
 });
 
 test('complete overlapping mountain silhouettes fit terrain edges, clearings and partial panels', () => {
@@ -654,13 +698,17 @@ test('SVG draws complete terrain motifs over all backgrounds in global depth ord
     } else {
       assert.ok(!text.includes('id="layer-terrain"'));
     }
-    const uses = [...layer.matchAll(/<use href="#emb-([a-zA-Z]+)-(\d)(-trunk)?" x="([^"]+)" y="([^"]+)"\/>/g)];
-    assert.equal(uses.length, expected.length);
-    uses.forEach(([, key, variant, suffix, x, y], instanceIndex) => {
+    const motifs = [...layer.matchAll(/<use href="#emb-([a-zA-Z]+)-(\d)(-trunk)?" x="([^"]+)" y="([^"]+)"\/>|<g transform="translate\(([^ ]+) ([^)]+)\)">/g)];
+    assert.equal(motifs.length, expected.length);
+    motifs.forEach(([, key, variant, suffix, useX, useY, shapeX, shapeY], instanceIndex) => {
       const instance = expected[instanceIndex];
-      assert.equal(key, instance.key);
-      assert.equal(Number(variant), instance.variant);
-      assert.equal(Boolean(suffix), Boolean(instance.hasTrunk));
+      assert.equal(key || 'hills', instance.key);
+      if (key) {
+        assert.equal(Number(variant), instance.variant);
+        assert.equal(Boolean(suffix), Boolean(instance.hasTrunk));
+      }
+      const x = useX ?? shapeX;
+      const y = useY ?? shapeY;
       assert.ok(Math.abs(Number(x) - (instance.point[0] - data.bounds[0]) * 48) <= 0.0051);
       assert.ok(Math.abs(Number(y) - (data.bounds[3] - instance.point[1]) * 48) <= 0.0051);
     });

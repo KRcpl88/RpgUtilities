@@ -2284,13 +2284,13 @@
   ];
 
   // Pattern layouts in hex heights: 'scatter' puts one motif at each staggered lattice
-  // point inside a region, 'tile' one motif per tile and 'field' tiles a brick grid.
+  // point inside a region, 'profile' packs terrain silhouettes and 'field' tiles a brick grid.
   // Ink strokes motifs, Accent draws water marks, Body fills them (null: terrain colour).
   const EMBELLISH_DEFINITIONS = {
     islands: ['scatter', 0.34, 0.28, 0.8, '#253c46', null, '#d8c690'],
-    hills: ['scatter', 0.34, 0.22, 1, '#5e592b', null, null],
-    mountains: ['scatter', 0.42, 0.34, 1, '#000000', null, '#999999'],
-    mountainPeak: ['tile', 1, 1, 1, '#3d3229', null, null],
+    hills: ['profile', null, null, null, '#5e592b', null, '#a5a066'],
+    mountains: ['profile', null, null, null, '#000000', null, '#999999'],
+    mountainPeak: ['profile', null, null, null, '#000000', null, '#ffffff'],
     desert: ['scatter', 0.3, 0.2, 0.9, '#9c7a3a', null, null],
     sandDunes: ['scatter', 0.36, 0.22, 1, '#8f6a2c', null, null],
     forest: ['scatter', 0.265, 0.3, 1, '#395331', '#493c2b', '#91b765'],
@@ -5287,6 +5287,9 @@
 (function (root) {
   'use strict';
   const rpgMap = root.RpgMap = root.RpgMap || {};
+  const { Util: util } = rpgMap;
+  const HILL_SCALE = 0.7;
+  const HILL_BOTTOM_SLOPE = Math.tan(47.8 * Math.PI / 180);
   // Port of render_trees.py: reference silhouettes have a baseline at y = 100.
   function profile(width, random) {
     const uniform = (start, end) => start + (end - start) * random();
@@ -5310,9 +5313,52 @@
     return points;
   }
 
+  function hillPlacementProfile(width, random) {
+    const peak = [-10 + 20 * random(), 100 - (80 + 10 * random())];
+    const left = [-width / 2, 100];
+    const right = [width / 2, 100];
+    const slope = (start, control, end) => Array.from({ length: 16 }, (_, index) => {
+      const t = (index + 1) / 16;
+      const u = 1 - t;
+      return start.map((value, axis) => u ** 2 * value + 2 * u * t * control[axis] + t ** 2 * end[axis]);
+    });
+    return [left, ...slope(left, [peak[0] - width * 0.3, peak[1]], peak),
+      ...slope(peak, [peak[0] + width * 0.3, peak[1]], right)];
+  }
+
+  function roundHill(points) {
+    const [left] = points;
+    const right = points.at(-1);
+    const width = right[0] - left[0];
+    const [originalX, originalY] = points[Math.floor(points.length / 2)];
+    const height = width / (3.2 + (originalY - 10) * 0.02);
+    const crest = [originalX * width / 500, 100 - height];
+    const slopeRun = height * 0.4 / HILL_BOTTOM_SLOPE;
+    return [left, [left[0] + slopeRun, 100 - height * 0.4], [crest[0] - width * 0.2, crest[1]], crest,
+      [crest[0] + width * 0.2, crest[1]], [right[0] - slopeRun, 100 - height * 0.4], right];
+  }
+
+  function hillProfile(width, random) {
+    return roundHill(hillPlacementProfile(width, random));
+  }
+
+  function peakProfile(random) {
+    const points = profile(180, random);
+    const height = 100 - Math.min(...points.map(([, y]) => y));
+    return points.map(([x, y]) => [x / Math.sqrt(3), 100 + (y - 100) * 90 / height]);
+  }
+
+  function peak(vertices, random) {
+    const heights = vertices.map(([, y]) => y);
+    const bottom = Math.max(...heights);
+    const height = (bottom - Math.min(...heights)) * 1.25;
+    const base = vertices.filter(([, y]) => bottom - y < 1e-10).map(([x]) => x);
+    return { centerX: (Math.min(...base) + Math.max(...base)) / 2, bottom, scale: height / 90, points: peakProfile(random) };
+  }
+
   function horizontalSegments(hexes, height) {
     const intervals = hexes.flatMap((vertices) => {
-      const positions = rpgMap.Util.boundary(vertices)
+      const positions = util.boundary(vertices)
         .filter(([[, y], [, endY]]) => Math.min(y, endY) <= height && height <= Math.max(y, endY))
         .flatMap(([[x, y], [endX, endY]]) => y === endY
           ? [x, endX] : [x + (endX - x) * (height - y) / (endY - y)]);
@@ -5331,7 +5377,11 @@
     return merged;
   }
 
-  function layout(hexes, random, scale = (Math.max(...hexes[0].map(([x]) => x)) - Math.min(...hexes[0].map(([x]) => x))) / 240) {
+  function layout(hexes, random, hexScale = (Math.max(...hexes[0].map(([x]) => x)) - Math.min(...hexes[0].map(([x]) => x))) / 240,
+    { key = 'mountains' } = {}) {
+    const hills = key === 'hills';
+    const scale = hills ? hexScale * HILL_SCALE : hexScale;
+    const rowSpacing = hills ? 48 : 45;
     const heights = [...new Set(hexes.flatMap((vertices) => vertices.map(([, y]) => y)))].sort((a, b) => a - b);
     const minY = heights[0];
     const maxY = heights.at(-1);
@@ -5340,6 +5390,27 @@
     const patterns = new Map();
     const envelopes = new Map();
     const placements = [];
+    const hexRows = new Map();
+    const placementRows = new Map();
+    const rowOf = (height) => Math.floor((height - minY) / (90 * scale));
+    function addToRow(rows, row, value) {
+      if (!rows.has(row)) {
+        rows.set(row, []);
+      }
+      rows.get(row).push(value);
+    }
+    for (const hex of hexes) {
+      const rows = hex.map(([, y]) => rowOf(y));
+      for (let row = Math.min(...rows); row <= Math.max(...rows); row++) {
+        addToRow(hexRows, row, hex);
+      }
+    }
+    const segmentsAt = (height) => horizontalSegments(hexRows.get(rowOf(height)) || [], height);
+    function* nearbyPlacements(top, bottom) {
+      for (let row = rowOf(top); row <= rowOf(bottom); row++) {
+        yield* placementRows.get(row) || [];
+      }
+    }
     function available(top, localScale) {
       const key = `${top},${localScale}`;
       if (!envelopes.has(key)) {
@@ -5348,7 +5419,7 @@
         const samples = [top, bottom, ...heights.filter((height) => top < height && height < bottom)
           .flatMap((height) => [height - 1e-7 * scale, height + 1e-7 * scale])];
         const spans = samples.reduce((previous, height) => {
-          const intervals = horizontalSegments(hexes, height);
+          const intervals = segmentsAt(height);
           return previous.flatMap(([left, right]) => intervals
             .map(([start, end]) => [Math.max(left, start), Math.min(right, end)])
             .filter(([start, end]) => start < end));
@@ -5360,32 +5431,60 @@
       }
       return envelopes.get(key);
     }
-    const covers = (unit, x, y) => unit.top < y && y < unit.bottom
-      && horizontalSegments([unit.points], 10 + (y - unit.top) / unit.scale)
-        .some(([left, right]) => left < (x - unit.centerX) / unit.scale && (x - unit.centerX) / unit.scale < right);
+    function covers(unit, x, y) {
+      const localX = (x - unit.centerX) / unit.scale;
+      return Math.abs(localX) < unit.width / 2 && unit.top < y && y < unit.bottom
+        && horizontalSegments([unit.points], 10 + (y - unit.top) / unit.scale)
+          .some(([left, right]) => left < localX && localX < right);
+    }
     function add(centerX, top, width, originalScale, corner = null) {
-      const points = profile(width, random);
+      const points = hills ? hillPlacementProfile(width, random) : profile(width, random);
+      const horizontalJitter = hills ? -0.2 + 0.4 * random() : 0;
+      const verticalJitter = hills ? -0.1 + 0.2 * random() : 0;
       const scales = [1, 0.75, 0.5].map((factor) => originalScale * factor).filter((value) => value >= scale / 2);
       for (const localScale of scales) {
         const shiftedTop = top + 45 * (originalScale - localScale);
         const halfWidth = width * localScale / 2;
-        for (const [left, right] of available(shiftedTop, localScale)) {
-          const x = Math.min(Math.max(centerX, left + halfWidth), right - halfWidth);
-          const unit = { centerX: x, top: shiftedTop, width, scale: localScale, points, bottom: shiftedTop + 90 * localScale };
-          if (right - left >= 2 * halfWidth && Math.abs(x - centerX) <= width * originalScale / 4
-            && (!corner || covers(unit, ...corner))) {
-            placements.push(unit);
-            return unit;
+        const jitteredTop = Math.min(Math.max(shiftedTop + verticalJitter * rowSpacing * localScale, minY),
+          maxY - 90 * localScale);
+        for (const placementTop of hills && jitteredTop !== shiftedTop ? [jitteredTop, shiftedTop] : [shiftedTop]) {
+          const bottom = placementTop + 90 * localScale;
+          const targetX = centerX + horizontalJitter * width * localScale;
+          const maxShift = width * originalScale / 4;
+          const extent = (other) => other.width * other.scale / 2 + halfWidth + 3 * hexScale;
+          const neighbors = hills ? [...nearbyPlacements(bottom - rowSpacing * localScale * 0.3,
+            bottom + rowSpacing * localScale * 0.3)].filter((other) =>
+            Math.abs(other.bottom - bottom) <= rowSpacing * Math.min(localScale, other.scale) * 0.3
+            && Math.abs(other.centerX - centerX) <= extent(other) + maxShift + 1e-7) : [];
+          for (const [left, right] of available(placementTop, localScale)) {
+            if (right - left < 2 * halfWidth) {
+              continue;
+            }
+            const candidates = [Math.min(Math.max(targetX, left + halfWidth), right - halfWidth),
+              ...neighbors.flatMap((other) => [other.centerX - extent(other), other.centerX + extent(other)])];
+            candidates.sort((a, b) => Math.abs(a - targetX) - Math.abs(b - targetX));
+            for (const x of candidates) {
+              if (x < left + halfWidth || x > right - halfWidth || Math.abs(x - centerX) > maxShift
+                || neighbors.some((other) => Math.abs(x - other.centerX) < extent(other) - 1e-7)) {
+                continue;
+              }
+              const unit = { centerX: x, top: placementTop, width, scale: localScale, points, bottom };
+              if (!corner || covers(unit, ...corner)) {
+                placements.push(unit);
+                addToRow(placementRows, rowOf(bottom), unit);
+                return unit;
+              }
+            }
           }
         }
       }
       return null;
     }
-    for (let band = 0; band < Math.ceil((maxY - minY) / (45 * scale)); band++) {
-      const top = minY + band * 45 * scale;
-      const sampleY = Math.min(top + 22.5 * scale, (top + maxY) / 2);
-      for (const [start, end] of horizontalSegments(hexes, sampleY)) {
-        const maximumWidth = end - start < 500 * scale ? 190 : 300;
+    for (let band = 0; band < Math.ceil((maxY - minY) / (rowSpacing * scale)); band++) {
+      const top = minY + band * rowSpacing * scale;
+      const sampleY = Math.min(top + rowSpacing * scale / 2, (top + maxY) / 2);
+      for (const [start, end] of segmentsAt(sampleY)) {
+        const maximumWidth = hills || end - start < 500 * scale ? 190 : 300;
         const subrows = Math.min(2, Math.max(1, Math.ceil((2 * maximumWidth - 100) * scale / (end - start))));
         const localScale = scale / subrows;
         const key = `${maximumWidth},${subrows}`;
@@ -5395,14 +5494,14 @@
           while (left < maxX) {
             const width = 150 + (maximumWidth - 150) * random();
             columns.push([left + width * localScale / 2, width]);
-            left += (width - 100) * localScale;
+            left += (width - (hills ? 55 : 100)) * localScale;
           }
           patterns.set(key, columns);
         }
         for (let subrow = 0; subrow < subrows; subrow++) {
           for (const [column, [x, width]] of patterns.get(key).entries()) {
             if (column % 2 === (band * subrows + subrow) % 2 && start <= x && x <= end) {
-              add(x, top + subrow * 45 * localScale, width, localScale);
+              add(x, top + subrow * rowSpacing * localScale, width, localScale);
             }
           }
         }
@@ -5413,7 +5512,8 @@
       for (const unit of [...placements]) {
         const { bottom, scale: localScale } = unit;
         const corners = [-1, 1].map((side) => unit.centerX + side * unit.width * localScale / 2);
-        if (bottom + 45 * localScale >= maxY || corners.some((x) => placements.some((other) => covers(other, x, bottom)))) {
+        if (bottom + 45 * localScale >= maxY || [...nearbyPlacements(bottom, bottom + 90 * scale)]
+          .some((other) => corners.some((x) => covers(other, x, bottom)))) {
           continue;
         }
         for (const x of corners) {
@@ -5423,10 +5523,13 @@
         }
       }
     }
+    if (hills) {
+      placements.forEach((unit) => { unit.points = roundHill(unit.points); });
+    }
     return placements.sort((a, b) => a.bottom - b.bottom);
   }
 
-  rpgMap.MountainTerrain = Object.freeze({ profile, layout });
+  rpgMap.MountainTerrain = Object.freeze({ HILL_SCALE, profile, hillProfile, peakProfile, peak, layout });
 })(globalThis);
 </script>
 
@@ -5456,12 +5559,18 @@
   }
 
   // Roles: body is filled and inked, fill is uninked, ink/accent are strokes, dot is inked.
-  function shape(role, points, isClosed = false) {
-    return Object.freeze({ role, isClosed, points: Object.freeze(points.map((point) => Object.freeze(point))) });
+  function shape(role, points, isClosed = false, isCubic = false) {
+    const geometry = { role, isClosed, points: Object.freeze(points.map((point) => Object.freeze(point))) };
+    return Object.freeze(isCubic ? { ...geometry, isCubic } : geometry);
   }
 
   function line(...points) {
     return shape('ink', points);
+  }
+
+  function silhouette(points, scale, { baseline = 100, isCubic = false } = {}) {
+    const normalized = points.map(([x, y]) => [x * scale, (baseline - y) * scale]);
+    return [shape('fill', normalized, true, isCubic), shape('ink', normalized, false, isCubic)];
   }
 
   function water(...points) {
@@ -5504,22 +5613,13 @@
       return [shape('body', smooth.points.slice(0, -1), true)];
     },
     hills(r) {
-      const shapes = r() < 0.7 ? [shape('body', bump(-0.08 + 0.04 * r(), 0.035, 0.17, 0.06))] : [];
-      return [...shapes, shape('body', bump(0.02 * r(), 0, 0.24 + 0.05 * r(), 0.08 + 0.025 * r()))];
+      return silhouette(mountainTerrain.hillProfile(150 + 40 * r(), r), TREE_SCALE * mountainTerrain.HILL_SCALE, { isCubic: true });
     },
     mountains(r) {
-      const points = mountainTerrain.profile(150 + 40 * r(), r)
-        .map(([x, y]) => [x * TREE_SCALE, (100 - y) * TREE_SCALE]);
-      return [shape('fill', points, true), line(...points)];
+      return silhouette(mountainTerrain.profile(150 + 40 * r(), r), TREE_SCALE);
     },
     mountainPeak(r) {
-      const apexOffset = (r() - 0.5) * 0.08, apex = [apexOffset, 0.36], left = [-0.38, -0.3], right = [0.38, -0.3];
-      const at = (side, y) => [apex[0] + (side[0] - apex[0]) * (apex[1] - y) / (apex[1] - side[1]), y];
-      return [
-        shape('body', [left, apex, right]),
-        line(at(left, 0.2), [apexOffset - 0.05, 0.16], [apexOffset - 0.01, 0.21], [apexOffset + 0.04, 0.15], at(right, 0.19)),
-        line(apex, [apexOffset + 0.07, 0.14], [apexOffset + 0.03, -0.02], [apexOffset + 0.1, -0.17], [apexOffset + 0.08, -0.3]),
-      ];
+      return silhouette(mountainTerrain.peakProfile(r), 1.25 / 90, { baseline: 55 });
     },
     desert(r) {
       return [dot(-0.07, 0), line([-0.035, 0], [0.05 + 0.03 * r(), 0])];
@@ -5665,25 +5765,62 @@
     return instances;
   }
 
-  // One motif per tile at its visible centroid; partial tiles get a proportionally smaller motif.
-  function tileInstances(data, cellIndices, type, seed) {
-    const tiles = new Map();
-    for (const cellIndex of cellIndices) {
-      const cell = data.cells[cellIndex], polygon = cellPolygon(data, cell);
-      const sum = tiles.get(cell.tileIndex) || tiles.set(cell.tileIndex, { area: 0, x: 0, y: 0 }).get(cell.tileIndex);
-      for (const [pointA, pointB] of util.boundary(polygon)) {
-        const cross = pointA[0] * pointB[1] - pointB[0] * pointA[1];
-        sum.area += cross / 2;
-        sum.x += (pointA[0] + pointB[0]) * cross / 6;
-        sum.y += (pointA[1] + pointB[1]) * cross / 6;
+  function profileInstance(placement, isCubic = false) {
+    return {
+      variant: 0, point: [placement.centerX, -placement.bottom], scale: 1,
+      shapes: silhouette(placement.points, placement.scale, { isCubic }),
+    };
+  }
+
+  function buildMountains(data, results, seed, mountainId, peakId) {
+    const visited = new Uint8Array(data.cells.length);
+    data.cells.forEach((first, firstIndex) => {
+      if (visited[firstIndex] || (first.terrainId !== mountainId && first.terrainId !== peakId)) {
+        return;
       }
-    }
-    return [...tiles].map(([tileIndex, sum]) => {
-      const ratio = sum.area / HEX_AREA, r = util.createRng(util.hashIntegers(seed, type.id, tileIndex, 2));
-      return {
-        variant: Math.floor(r() * VARIANTS), point: [sum.x / sum.area, sum.y / sum.area],
-        scale: ratio > 0.98 ? 1 : Math.max(0.3, Math.sqrt(ratio)),
-      };
+      const queue = [firstIndex];
+      visited[firstIndex] = 1;
+      const hexes = [];
+      const tiles = new Set();
+      const peaks = new Map();
+      let mountainRegion;
+      for (let head = 0; head < queue.length; head++) {
+        const cellIndex = queue[head];
+        const cell = data.cells[cellIndex];
+        const polygon = cellPolygon(data, cell).map(([x, y]) => [x, -y]);
+        hexes.push(polygon);
+        tiles.add(cell.tileIndex);
+        if (cell.terrainId === peakId) {
+          if (!peaks.has(cell.tileIndex)) {
+            peaks.set(cell.tileIndex, { regionIndex: cell.regionIndex, vertices: [] });
+          }
+          // Complete matching seam halves share one logical tile index.
+          peaks.get(cell.tileIndex).vertices.push(...polygon);
+        } else {
+          mountainRegion ??= cell.regionIndex;
+        }
+        for (const edge of cell.edges) {
+          const otherIndex = edge.cellIndices.find((index) => index !== cellIndex);
+          if (otherIndex !== undefined && !visited[otherIndex]) {
+            const { terrainId } = data.cells[otherIndex];
+            if (terrainId === mountainId || terrainId === peakId) {
+              visited[otherIndex] = 1;
+              queue.push(otherIndex);
+            }
+          }
+        }
+      }
+      if (mountainRegion !== undefined) {
+        const layoutSeed = [...tiles].reduce((value, tileIndex) =>
+          util.hashIntegers(value, tileIndex), util.hashIntegers(seed, mountainId));
+        const placements = mountainTerrain.layout(hexes, util.createRng(layoutSeed), TREE_SCALE);
+        results[mountainRegion].instances = placements.map((placement) => profileInstance(placement));
+      }
+      for (const [tileIndex, { regionIndex, vertices }] of peaks) {
+        const random = util.createRng(util.hashIntegers(seed, peakId, tileIndex));
+        results[regionIndex].instances.push(profileInstance(mountainTerrain.peak(vertices, random)));
+        results[regionIndex].isEmbedded = mountainRegion !== undefined;
+      }
     });
   }
 
@@ -5691,6 +5828,8 @@
   // Tree anchors are their feet, so north-to-south order also layers their trunks correctly.
   function build(data) {
     const seed = panelSeed(data.panelId);
+    const mountainId = terrain.byKey('mountains').id;
+    const peakId = terrain.byKey('mountainPeak').id;
     const cells = data.regions.map(() => []);
     data.cells.forEach((cell, cellIndex) => cells[cell.regionIndex].push(cellIndex));
     const results = data.regions.map((region, regionIndex) => {
@@ -5698,24 +5837,21 @@
       if (!type.embellish) {
         return null;
       }
-      let instances;
-      if (type.key === 'mountains') {
-        const hexes = cells[regionIndex].map((cellIndex) => cellPolygon(data, data.cells[cellIndex]).map(([x, y]) => [x, -y]));
+      let instances = [];
+      if (type.key === 'hills') {
+        const hexes = cells[regionIndex].map((cellIndex) =>
+          cellPolygon(data, data.cells[cellIndex]).map(([x, y]) => [x, -y]));
         const regionSeed = region.tileIndices.reduce((value, tileIndex) => util.hashIntegers(value, tileIndex), util.hashIntegers(seed, type.id));
         const random = util.createRng(regionSeed);
-        instances = mountainTerrain.layout(hexes, random, TREE_SCALE).map((placement) => {
-          const points = placement.points.map(([x, y]) => [x * placement.scale, (100 - y) * placement.scale]);
-          return {
-            variant: 0, point: [placement.centerX, -placement.bottom], scale: 1,
-            shapes: [shape('fill', points, true), line(...points)],
-          };
-        });
-      } else {
-        instances = (type.embellish.layoutKind === 'tile' ? tileInstances : latticeInstances)(data, cells[regionIndex], type, seed);
+        instances = mountainTerrain.layout(hexes, random, TREE_SCALE, { key: 'hills' })
+          .map((placement) => profileInstance(placement, true));
+      } else if (type.id !== mountainId && type.id !== peakId) {
+        instances = latticeInstances(data, cells[regionIndex], type, seed);
       }
-      instances.sort((a, b) => b.point[1] - a.point[1] || a.point[0] - b.point[0]);
       return { key: type.key, terrainId: type.id, instances };
     });
+    buildMountains(data, results, seed, mountainId, peakId);
+    results.forEach((result) => result?.instances.sort((a, b) => b.point[1] - a.point[1] || a.point[0] - b.point[0]));
     const treeBounds = motifs('forest').map((shapes) => polygonBounds(shapes.flatMap((item) => item.points)));
     const forestBounds = [0, 1, 2, 3].map((axis) => (axis < 2 ? Math.min : Math.max)(...treeBounds.map((bounds) => bounds[axis]))
       + (axis < 2 ? -TREE_SCALE : TREE_SCALE));
@@ -5781,7 +5917,8 @@
   const UNCOLOURED_BODY = '#ffffff';
   const DEFAULT_WIDTH = 1600;
   const GLOBAL_SCOPE = 'global';
-  const SHORE_DEVIATION = 0.30 * 2 / Math.sqrt(3); // Full flat-top hex width in hex-height units.
+  const SHORE_VARIATION = 0.5;
+  const SHORE_DEVIATION = SHORE_VARIATION * 0.30 * 2 / Math.sqrt(3); // In hex-height units.
   const LAYER_DEFINITIONS = Object.freeze([
     ['terrain', 'Terrain colours', true], ['embellishment', 'Terrain embellishments', true], ['shoreline', 'Shorelines', true], ['grid', 'Hex overlay', false],
     ['road', 'Roads', true], ['trail', 'Trails', true], ['river', 'Rivers', true],
@@ -5812,8 +5949,10 @@
   }
 
   function motifPath(shape, spec, body) {
-    const data = shape.points.map((point, index) =>
-      `${index ? 'L' : 'M'}${motifNumber(point[0] * HEX_UNITS)} ${motifNumber(-point[1] * HEX_UNITS)}`).join('');
+    const data = shape.points.map((point, index) => {
+      const command = index === 0 ? 'M' : !shape.isCubic ? 'L' : index % 3 === 1 ? 'C' : ' ';
+      return `${command}${motifNumber(point[0] * HEX_UNITS)} ${motifNumber(-point[1] * HEX_UNITS)}`;
+    }).join('');
     const paint = shape.role === 'fill' ? `fill="${body}" stroke="none"`
       : shape.role === 'body' ? `fill="${body}" stroke="${spec.ink}"`
       : shape.role === 'dot' ? `fill="${spec.ink}"`
@@ -5902,12 +6041,12 @@
       const getReach = samples.map((sample) => sample.limit);
       for (let index = getReach.length - 2; index >= 0; index--) {
         getReach[index] = Math.min(getReach[index], getReach[index + 1]
-          + samples[index + 1].distance - samples[index].distance);
+          + SHORE_VARIATION * (samples[index + 1].distance - samples[index].distance));
       }
       const random = util.createRng(seed);
       let offset = 0;
       samples.forEach((sample, index) => {
-        const step = index ? sample.distance - samples[index - 1].distance : 0;
+        const step = index ? SHORE_VARIATION * (sample.distance - samples[index - 1].distance) : 0;
         const low = Math.max(-getReach[index], offset - step);
         const high = Math.min(getReach[index], offset + step);
         offset = low + (high - low) * random();
@@ -6080,7 +6219,7 @@
     }
     const usedVariants = new Map();
     embellishments.forEach((item) => {
-      if (item && item.key !== 'mountains') {
+      if (item && terrain.byId(item.terrainId).embellish.layoutKind !== 'profile') {
         const variants = usedVariants.get(item.terrainId) || usedVariants.set(item.terrainId, new Set()).get(item.terrainId);
         item.instances.forEach((instance) => variants.add(`${instance.variant}${instance.hasTrunk ? '-trunk' : ''}`));
       }
@@ -6105,11 +6244,25 @@
       }
     }
     lines.push('</defs>', `<g clip-path="url(#${svgId('map-clip')})">`);
+    const mountainType = terrain.byKey('mountains');
     if (layers.terrain) {
+      const peakId = terrain.byKey('mountainPeak').id;
+      const embeddedPeaks = new Set();
+      if (regionsData.regions.some((region) => region.terrainId === peakId)) {
+        for (const edge of regionsData.edges) {
+          const [first, second] = edge.cellIndices.map((index) => regionsData.cells[index]);
+          if (first.terrainId === peakId && second?.terrainId === mountainType.id) {
+            embeddedPeaks.add(first.regionIndex);
+          } else if (first.terrainId === mountainType.id && second?.terrainId === peakId) {
+            embeddedPeaks.add(second.regionIndex);
+          }
+        }
+      }
       lines.push(`<g id="${svgId('layer-terrain')}">`);
       regionsData.regions.forEach((region, index) => {
         const type = terrain.byId(region.terrainId);
-        const ground = type.key === 'forest' ? terrain.byKey('plain') : type;
+        const ground = type.key === 'forest' ? terrain.byKey('plain')
+          : embeddedPeaks.has(index) ? mountainType : type;
         lines.push(`<use href="#${svgId(`region-${index}`)}" fill="${ground.color}"/>`);
       });
       lines.push('</g>');
@@ -6132,7 +6285,7 @@
         }
         const point = projection.applyTransform(hexToSvg, instance.point).map(motifNumber);
         if (instance.shapes) {
-          const spec = terrain.byId(item.terrainId).embellish;
+          const spec = item.isEmbedded ? mountainType.embellish : terrain.byId(item.terrainId).embellish;
           const body = layers.terrain ? spec.body : UNCOLOURED_BODY;
           lines.push(`<g transform="translate(${point.join(' ')})">${instance.shapes
             .map((shape) => motifPath(shape, spec, body)).join('')}</g>`);
@@ -6247,7 +6400,7 @@
 
   // Mountain silhouettes are unique inline paths; other terrains reuse motif definitions.
   const EMBELLISHED_TILE_BYTES = 1100;
-  const MOUNTAIN_TILE_BYTES = 6000;
+  const PROFILE_TILE_BYTES = 6000;
 
   // Rough size of an export before writing it: { tileCount, embellishedCount, bytes }. Counts
   // the scope's own tiles; features add comparatively little.
@@ -6263,11 +6416,11 @@
     const firstIndex = doc.local ? 0 : doc.topo.panels[panelId].firstTile;
     const tileCount = doc.local ? doc.tileCount : doc.topo.panels[panelId].tileCount;
     const embellished = terrain.TERRAINS.map((type) => !!type.embellish);
-    const mountainId = terrain.byKey('mountains').id;
-    let embellishedCount = 0, mountainCount = 0, coastal = 0;
+    const profiled = terrain.TERRAINS.map((type) => type.embellish?.layoutKind === 'profile');
+    let embellishedCount = 0, profileCount = 0, coastal = 0;
     for (let tileIndex = firstIndex; tileIndex < firstIndex + tileCount; tileIndex++) {
       embellishedCount += embellished[doc.terrainIds[tileIndex]] ? 1 : 0;
-      mountainCount += doc.terrainIds[tileIndex] === mountainId ? 1 : 0;
+      profileCount += profiled[doc.terrainIds[tileIndex]] ? 1 : 0;
       const isWater = terrain.isWater(doc.terrainIds[tileIndex]);
       for (const otherIndex of model.neighbors(doc, tileIndex)) {
         coastal += isWater !== terrain.isWater(doc.terrainIds[otherIndex]) ? 1 : 0;
@@ -6277,7 +6430,7 @@
     // both tiles; panel-edge neighbours provide a conservative seam allowance.
     return { tileCount, embellishedCount, bytes: 4096 + 4 * tileCount + 640 * coastal
       + (embellish ? embellishedCount * EMBELLISHED_TILE_BYTES
-        + mountainCount * (MOUNTAIN_TILE_BYTES - EMBELLISHED_TILE_BYTES) : 0) };
+        + profileCount * (PROFILE_TILE_BYTES - EMBELLISHED_TILE_BYTES) : 0) };
   }
 
   function fileName(doc, panelId = doc.local ? 'local' : doc.global.panelId || null) {
