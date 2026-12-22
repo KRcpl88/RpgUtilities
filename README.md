@@ -24,6 +24,12 @@ Use `--terrain mountains` to fill those hexes with mountains instead, for exampl
 `python3 tools/render_trees.py --terrain mountains mountains.svg`.
 `--terrain trees` is the default; the standalone tree and mountain rows are unchanged.
 
+The `conifer(center_x)` helper in `tools/render_trees.py` returns an SVG group and
+spacing width, like `tree(center_x)`. Its crown outlines three or four overlapping
+triangular tiers with gently upward-concave curves; the bottom tier is 10–20%
+wider than the top. It is available for direct use without changing the default
+deciduous rendering.
+
 Use `--terrain hills` for low, rounded hills with width:height ratios of 3.2:1
 to 3.4:1. The bottom slopes are no steeper than 48 degrees; the crest is
 horizontal. Hills are spaced farther apart so neighboring silhouettes in a row
