@@ -65,6 +65,45 @@ def tree(center_x):
         '</g>'
     ), width * random.uniform(1.5, 1.7)
 
+
+def conifer(center_x):
+    """Return a curved, three- or four-tier conifer SVG and spacing width."""
+    top_half_width = random.uniform(32, 42)
+    height = random.uniform(95, 120)
+    tier_count = random.randint(3, 4)
+    width_growth = random.uniform(1.1, 1.2)
+    tier_height = height * 0.55
+    tier_step = (height - tier_height) / (tier_count - 1)
+    right_points = [(0, 150 - height)]
+    for tier_index in range(tier_count):
+        half_width = top_half_width * (
+            1 + (width_growth - 1) * tier_index / (tier_count - 1))
+        base_y = 150 - height + tier_height + tier_index * tier_step
+        right_points.append((half_width, base_y))
+        if tier_index < tier_count - 1:
+            next_half_width = top_half_width * (
+                1 + (width_growth - 1) * (tier_index + 1) / (tier_count - 1))
+            right_points.append((
+                next_half_width * (1 - tier_step / tier_height), base_y))
+    points = right_points + [(-x, y) for x, y in reversed(right_points)]
+    path = f'M {points[0][0]:.2f},{points[0][1]:.2f}'
+    for (start_x, start_y), (end_x, end_y) in zip(points, points[1:]):
+        control_x = (start_x + end_x) / 2
+        control_y = (start_y + end_y) / 2 + min(
+            3, abs(end_x - start_x) * 0.08)
+        path += (f' Q {control_x:.2f},{control_y:.2f}'
+                 f' {end_x:.2f},{end_y:.2f}')
+    return (
+        f'<g transform="translate({center_x},0)">'
+        '<path d="M -6,185 L -4,130 L 4,130 L 6,185 Z" '
+        'fill="#936442" stroke="#493c2b" stroke-width="2"/>'
+        f'<path d="{path} Z" '
+        'fill="#91b765" stroke="#395331" stroke-width="2" '
+        'stroke-linejoin="round"/>'
+        '</g>'
+    ), top_half_width * width_growth * random.uniform(1.5, 1.7)
+
+
 def _mountain_points(width):
     """Build the shared silhouette used for rendering and corner coverage."""
     shoulders = ((-0.25, 10, 30, 40), (0, 10, 80, 90),

@@ -30,6 +30,64 @@ class TreeTests(unittest.TestCase):
         self.assertTrue(math.isfinite(width))
 
 
+class ConiferTests(unittest.TestCase):
+    def test_conifer_returns_svg_and_measurements(self):
+        symbol, width = renderer.conifer(75)
+        group = et.fromstring(symbol)
+        self.assertEqual(group.get('transform'), 'translate(75,0)')
+        trunk, crown = group
+        self.assertEqual(trunk.get('fill'), '#936442')
+        self.assertEqual(crown.get('fill'), '#91b765')
+        self.assertEqual(crown.get('stroke'), '#395331')
+        self.assertTrue(crown.get('d').endswith(' Z'))
+        self.assertGreater(width, 0)
+        self.assertTrue(math.isfinite(width))
+
+    def test_overlapping_tiers_widen_gently_with_upward_concave_curves(self):
+        observed_tier_counts = set()
+        for seed in range(50):
+            with self.subTest(seed=seed), patch.object(
+                    renderer, 'random', random.Random(seed)):
+                symbol, width = renderer.conifer(-25)
+                crown = et.fromstring(symbol)[1]
+                path = crown.get('d')
+                self.assertNotIn('L', path)
+                coordinates = [
+                    tuple(map(float, match))
+                    for match in re.findall(
+                        r'(-?\d+\.\d+),(-?\d+\.\d+)', path)
+                ]
+                points = coordinates[::2]
+                controls = coordinates[1::2]
+                right_points = [point for point in points if point[0] > 0]
+                tips = right_points[::2]
+                observed_tier_counts.add(len(tips))
+                self.assertIn(len(tips), (3, 4))
+                self.assertEqual(len(right_points), 2 * len(tips) - 1)
+                ratio = tips[-1][0] / tips[0][0]
+                self.assertGreaterEqual(ratio, 1.1)
+                self.assertLessEqual(ratio, 1.2)
+                self.assertAlmostEqual(tips[-1][1], 150)
+                self.assertGreater(width, tips[-1][0])
+                self.assertEqual(
+                    points, [(-x, y) for x, y in reversed(points)])
+                for upper, notch, lower in zip(
+                        tips, right_points[1::2], tips[1:]):
+                    self.assertLess(notch[0], upper[0])
+                    self.assertAlmostEqual(notch[1], upper[1])
+                    self.assertGreater(lower[0], upper[0])
+                    self.assertGreater(lower[1], upper[1])
+                for start, control, end in zip(
+                        points, controls, points[1:]):
+                    self.assertAlmostEqual(
+                        control[0], (start[0] + end[0]) / 2, delta=0.01)
+                    # SVG y increases downward: the curve dips below its chord.
+                    depth = control[1] - (start[1] + end[1]) / 2
+                    self.assertGreater(depth, 0)
+                    self.assertLessEqual(depth, 3.01)
+        self.assertEqual(observed_tier_counts, {3, 4})
+
+
 class MountainTests(unittest.TestCase):
     def test_single_and_double_peak_profiles(self):
         for seed in range(100):
